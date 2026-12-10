@@ -26,7 +26,7 @@ IDs, names, label references and CSS selectors use native document semantics. Al
 
 ## Host policy
 
-URL sinks default to denied. Grant each sink whole origins with `allowedOrigins` or paths with `allowedScopes`. A path scope grants the exact path and its descendants on the same origin. The default protocol is HTTPS. Set `baseURL` to allow relative URLs.
+URL sinks default to denied. Grant each sink whole origins with `allowedOrigins` or paths with `allowedScopes`. A path scope grants the exact path and its descendants on the same origin. The default protocol is HTTPS. Set `baseURL` to allow relative URLs. Hosts that rely on path restrictions must proxy requests or restrict HTTP redirects because browsers can follow them outside an allowed path and [CSP Level 3 skips redirected path checks](https://www.w3.org/TR/CSP3/#source-list-paths-and-redirects).
 
 ```ts
 const domain = createSafeDomain(document, {

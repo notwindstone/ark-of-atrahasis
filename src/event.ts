@@ -103,7 +103,7 @@ function nativeEventCell(p: Platform | undefined, raw: Event | undefined) {
     },
   };
 }
-function dispatch(owner: Owner, raw: Event, type: string, kind: Kind, handler: EventHandler) {
+function dispatch(owner: Owner, listener: NodeEntry, raw: Event, type: string, kind: Kind, handler: EventHandler) {
   const p = owner.platform;
   const cell = nativeEventCell(p, raw);
   try {
@@ -133,7 +133,10 @@ function dispatch(owner: Owner, raw: Event, type: string, kind: Kind, handler: E
     if (kind === "touch")
       for (const key of ["touches", "targetTouches", "changedTouches"])
         snapshot[key] = snapshotTouchList(owner, p.event("TouchEvent", key, raw));
-    handler(owner.complete(snapshot) as unknown as SafeEvent);
+    const event = owner.complete(snapshot) as unknown as SafeEvent;
+    if (!owner.canDispatch(listener)) return;
+    if (target && rawTarget !== current && !owner.canDispatch(owner.byReal.get(rawTarget)!)) return;
+    handler(event);
   } finally {
     cell.close();
   }
@@ -168,7 +171,7 @@ export function eventMethods(owner: Owner, e: NodeEntry) {
     const listener = (raw: Event) => {
       if (!active || !owner.canDispatch(e)) return;
       for (const action of actions) owner.platform.call("Event", action, raw);
-      owner.withPlatform(() => dispatch(owner, raw, type, event.kind, handler));
+      owner.withPlatform(() => dispatch(owner, e, raw, type, event.kind, handler));
     };
     const native = (op: string) => owner.platform.call("EventTarget", op, e.real!, type, listener);
     native("addEventListener");

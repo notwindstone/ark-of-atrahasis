@@ -185,7 +185,11 @@ export class Owner {
     };
     this.mounts.set(root, mount);
     return {
-      sheets: mount.sheets,
+      addSheet: (dispose: () => void) => mount.sheets.add(dispose),
+      removeSheet: (dispose: () => void) => {
+        if (mount.sheets.delete(dispose) && !mount.active && !mount.sheets.size && mount.root)
+          this.release(mount.root);
+      },
       activate: () => {
         this.assertActive();
         if (!mount.root || this.mounts.get(mount.root) !== mount) throw error("DOCUMENT_DISPOSED", "mount");
@@ -258,6 +262,23 @@ export class Owner {
   canReadValue(kind: TargetKind, node: Node) {
     return kind === "input" || kind === "button" || !this.hasForeignDescendant(node);
   }
+  private eventValue(kind: TargetKind, node: Node) {
+    const p = this.platform;
+    if (kind !== "select") {
+      if (this.canReadValue(kind, node)) return p.read(controlInterfaces[kind], "value", node);
+      return;
+    }
+    const index = p.call("HTMLSelectElement", "selectedIndex", node);
+    if (index < 0) return "";
+    const options = p.call("HTMLSelectElement", "options", node);
+    const selected = p.call("HTMLOptionsCollection", "item", options, index);
+    if (!selected) return "";
+    const entry = this.byReal.get(selected);
+    if (!entry || !this.isLive(entry)) return;
+    const value = p.read("HTMLSelectElement", "value", node);
+    if (value === "" || p.call("Element", "getAttribute", selected, "value") !== null) return value;
+    if (!this.hasForeignDescendant(selected)) return value;
+  }
   resolveEventTarget(raw: Node | null): SafeEventTargetSnapshot | null {
     try {
       if (!raw) return null;
@@ -267,8 +288,8 @@ export class Owner {
       const snapshot: { id: string; value?: string; checked?: boolean } = {
         id: typeof id === "string" ? id : "",
       };
-      if (e.targetKind && this.canReadValue(e.targetKind, raw)) {
-        const value = this.platform.read(controlInterfaces[e.targetKind], "value", raw);
+      if (e.targetKind) {
+        const value = this.eventValue(e.targetKind, raw);
         if (typeof value === "string") snapshot.value = value;
         if (e.targetKind === "input") {
           const checked = this.platform.read("HTMLInputElement", "checked", raw);
@@ -396,7 +417,7 @@ export class Owner {
           if (p.node("parentNode", child) === root) this.disposeTree(child, root);
         }
       }
-      if (this.mounts.get(root) === mount) {
+      if (!mount.sheets.size && this.mounts.get(root) === mount) {
         this.mounts.delete(root);
         claimedRoots.delete(root);
         mount.root = null;

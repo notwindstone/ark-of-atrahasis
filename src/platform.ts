@@ -28,7 +28,8 @@ const members = {
   EventTarget: "addEventListener removeEventListener",
   HTMLInputElement: "type value checked disabled readOnly required multiple",
   HTMLTextAreaElement: "value disabled readOnly required",
-  HTMLSelectElement: "value disabled multiple required",
+  HTMLSelectElement: "value selectedIndex options disabled multiple required",
+  HTMLOptionsCollection: "item",
   HTMLOptionElement: "value selected disabled",
   HTMLButtonElement: "type value disabled",
   HTMLOutputElement: "value",
@@ -53,10 +54,12 @@ type Interface = keyof typeof members;
 type Operation = (receiver: object, ...args: unknown[]) => any;
 
 export function capturePlatform(doc: Document | null) {
-  let view;
+  let view, URLImpl;
   try {
     view = doc?.defaultView;
     if (!view || view.document !== doc) throw 0;
+    URLImpl = view.URL;
+    if (typeof URLImpl !== "function") throw 0;
   } catch {
     throw error("INVALID_ROOT", "createSafeDomain");
   }
@@ -98,7 +101,7 @@ export function capturePlatform(doc: Document | null) {
   const isElement = (node: object) => typeof read("Element", "tagName", node) === "string";
   return {
     call,
-    URL: view.URL as typeof URL | null,
+    URL: URLImpl as typeof URL | null,
     clear() {
       calls.clear();
       doc = null;

@@ -487,6 +487,21 @@ test("setting output value revokes replaced descendants and listeners", () => {
   expect(calls).toBe(0);
 });
 
+test("stylesheet access follows the mount's enclosing shadow tree", () => {
+  const { domain, document, root } = fixture({ allowStylesheet: true });
+  const first = root().attachShadow({ mode: "open" }), second = root().attachShadow({ mode: "open" });
+  const element = first.appendChild(document.createElement("section"));
+  const sheet = domain.mount(element).createStyle(), style = first.querySelector("style")!;
+  sheet.setCSS("p { color: red }");
+  second.appendChild(element);
+  fails("EXTERNAL_NODE", () => sheet.getCSS());
+  fails("EXTERNAL_NODE", () => sheet.setCSS("p { color: blue }"));
+  expect(style.textContent).toBe("p { color: red }");
+  expect(style.parentNode).toBe(first);
+  sheet.dispose();
+  expect(first.querySelector("style")).toBeNull();
+});
+
 test("stylesheets check live head placement and tolerate reentrant disposal", () => {
   const { domain, root, document, win } = fixture({ allowStylesheet: true });
   const sheet = domain.mount(root()).createStyle(), head = document.head;
@@ -796,7 +811,7 @@ test("setText stops when its first removal adopts the mount root", () => {
   }
 });
 
-test("disposed iframe wrappers release the window and document", async () => {
+test.each(["domain disposal", "retried stylesheet removal"])("iframe wrappers release the window and document after %s", async mode => {
   const parent = fixture().document;
   function allocate() {
     const frame = parent.createElement("iframe");
@@ -804,17 +819,44 @@ test("disposed iframe wrappers release the window and document", async () => {
     parent.body.appendChild(frame);
     const document = frame.contentDocument!, win = document.defaultView!;
     const refs = [new WeakRef(win), new WeakRef(document)];
-    const domain = createSafeDomain(document, {
-      allowStylesheet: true,
-      harden(value) {
-        if (value && typeof value === "object" && "nested" in value) win.Object.freeze(value.nested);
-        return win.Object.freeze(value);
-      },
-    });
+    const remove = win.Node.prototype.removeChild;
+    let failRemoval = mode === "retried stylesheet removal";
+    win.Node.prototype.removeChild = function (child) {
+      if (failRemoval && child.nodeName === "STYLE") {
+        failRemoval = false;
+        throw Error("transient stylesheet removal failure");
+      }
+      return remove.call(this, child) as typeof child;
+    };
+    let domain: ReturnType<typeof createSafeDomain>;
+    try {
+      domain = createSafeDomain(document, {
+        allowStylesheet: true,
+        harden(value) {
+          if (value && typeof value === "object" && "nested" in value) win.Object.freeze(value.nested);
+          return win.Object.freeze(value);
+        },
+      });
+    } finally {
+      win.Node.prototype.removeChild = remove;
+    }
     const mount = domain.mount(document.body), element = mount.createDiv(), sheet = mount.createStyle();
     mount.appendChild(element);
     expect(element.style.set("color", "red")).toBe(true);
-    domain.dispose();
+    if (failRemoval) {
+      win.customElements.define("dispose-domain-css", class extends win.HTMLElement {
+        disconnectedCallback() { domain.dispose(); }
+      });
+      const style = document.head.querySelector("style")!;
+      style.appendChild(document.createElement("dispose-domain-css"));
+      fails("DOM_OPERATION_FAILED", sheet.dispose);
+      fails("DOCUMENT_DISPOSED", mount.createDiv);
+      expect(style.parentNode).toBe(document.head);
+      sheet.dispose();
+      expect(style.parentNode).toBeNull();
+    } else {
+      domain.dispose();
+    }
     frame.remove();
     return { refs, mount, element, sheet };
   }
@@ -876,6 +918,15 @@ test("document construction reads ownerDocument once and normalizes throwing roo
     { defaultView: { get document() { throw Error(); } } }]) {
     fails("INVALID_ROOT", () => createSafeDomain(bad as never));
     fails("INVALID_ROOT", () => createSafeDocument({ ownerDocument: bad } as never));
+  }
+});
+
+test("document construction normalizes an inaccessible window URL constructor", () => {
+  const { win, document, root } = fixture(), element = root();
+  for (const descriptor of [{ get() { throw Error(); } }, { value: null }]) {
+    Object.defineProperty(win, "URL", { configurable: true, ...descriptor });
+    fails("INVALID_ROOT", () => createSafeDomain(document));
+    fails("INVALID_ROOT", () => createSafeDocument(element));
   }
 });
 

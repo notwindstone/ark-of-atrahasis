@@ -246,24 +246,92 @@ test("unreadable control value leaves the rest of a frozen event available", () 
   }
 });
 
-test("select mousemove reads the value once for an owned option tree", () => {
+test("select mousemove projects its value without traversing options", () => {
   const { domain, root, win } = fixture();
-  const doc = domain.mount(root()), select = doc.createSelect(), option = doc.createOption();
-  option.setValue("one");
-  select.appendChild(option);
-  select.setValue("one");
+  const doc = domain.mount(root()), select = doc.createSelect();
   doc.appendChild(select);
-  const p = owners.get(domain)!.platform, read = p.read;
-  let values = 0;
+  for (let i = 0; i < 100; i++) select.appendChild(doc.createOption());
+  const p = owners.get(domain)!.platform, node = p.node, read = p.read;
+  let siblings = 0, values = 0, calls = 0;
+  p.node = (key, ...args) => {
+    if (key === "firstChild" || key === "nextSibling") siblings++;
+    return node(key, ...args);
+  };
   p.read = (iface, key, ...args) => {
     if (iface === "HTMLSelectElement" && key === "value") values++;
     return read(iface, key, ...args);
   };
+  select.onMouseMove(() => calls++);
+  getRealNode(domain, select)!.dispatchEvent(new win.MouseEvent("mousemove") as unknown as Event);
+  expect([calls, siblings, values]).toEqual([1, 0, 1]);
+});
+
+test("select mousemove projects an explicit option value without descendant reads", () => {
+  const { domain, root, win, document } = fixture();
+  const doc = domain.mount(root()), select = doc.createSelect();
+  doc.appendChild(select);
+  for (let i = 0; i < 99; i++) select.appendChild(doc.createOption());
+  const option = doc.createOption();
+  option.setValue("last");
+  select.appendChild(option);
+  select.setValue("last");
+  getRealNode(domain, option)!.appendChild(document.createTextNode("label"));
+
+  const p = owners.get(domain)!.platform, node = p.node;
+  let siblings = 0;
+  p.node = (key, ...args) => {
+    if (key === "firstChild" || key === "nextSibling") siblings++;
+    return node(key, ...args);
+  };
   let target: unknown;
   select.onMouseMove(event => { target = event.target; });
   getRealNode(domain, select)!.dispatchEvent(new win.MouseEvent("mousemove") as unknown as Event);
-  expect(target).toEqual({ id: "", value: "one" });
-  expect(values).toBe(1);
+  expect(target).toEqual({ id: "", value: "last" });
+  expect(siblings).toBe(0);
+});
+
+test("select snapshots check only the option supplying the value", () => {
+  const { domain, root, document, win } = fixture();
+  const doc = domain.mount(root()), select = doc.createSelect(), owned = doc.createOption();
+  doc.appendChild(select);
+  owned.setText("owned label");
+  select.appendChild(owned);
+  const raw = getRealNode(domain, select) as HTMLSelectElement;
+  raw.appendChild(document.createElement("option"));
+  let target: unknown;
+  select.onChange(event => { target = event.target; });
+  function project(index: number) {
+    raw.selectedIndex = index;
+    raw.dispatchEvent(new win.Event("change") as unknown as Event);
+    return target;
+  }
+  expect(project(0)).toEqual({ id: "", value: "owned label" });
+  expect(project(1)).toEqual({ id: "" });
+  expect(project(-1)).toEqual({ id: "", value: "" });
+  getRealNode(domain, owned)!.appendChild(document.createTextNode("label"));
+  expect(project(0)).toEqual({ id: "" });
+});
+
+test.each(["domain", "button", "bubbling target"] as const)("snapshot hardener can dispose the %s before click delivery", mode => {
+  let dispose = () => {};
+  const { domain, win, root } = fixture({
+    harden(value) {
+      if (value && typeof value === "object") {
+        if ("nested" in value) Object.freeze(value.nested);
+        if ("type" in value && value.type === "click") dispose();
+      }
+      return Object.freeze(value);
+    },
+  });
+  const doc = domain.mount(root()), button = doc.createButton(), parent = doc.createDiv();
+  doc.appendChild(parent);
+  parent.appendChild(button);
+  dispose = mode === "domain" ? domain.dispose : button.dispose;
+  let calls = 0;
+  const listener = mode === "bubbling target" ? parent : button;
+  listener.onClick(() => calls++);
+  getRealNode(domain, button)!.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+  expect(calls).toBe(0);
 });
 
 test("a target placement getter failure leaves the bubbling event available", () => {
