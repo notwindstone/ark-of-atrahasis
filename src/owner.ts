@@ -1,7 +1,8 @@
 import { error } from "./errors.ts";
 import { capturePlatform, descendants, controlInterfaces, type TargetKind } from "./platform.ts";
-import { createStylePolicy, createURLPolicy, checkKeys, readOwnDataProperty } from "./policies.ts";
-import type { SafeDomainOptions, SafeDomain, SafeEventTargetSnapshot } from "./types.ts";
+import { createStylePolicy, createURLPolicy } from "./policies.ts";
+import { checkKeys, readOwnDataProperty } from "./policy-record.ts";
+import type { Hardener, SafeDomainOptions, SafeDomain, SafeEventTargetSnapshot } from "./types.ts";
 
 const claimedRoots = new WeakSet<Node>();
 const ownedNodes = new WeakSet<Node>();
@@ -64,11 +65,12 @@ function liveEntries() {
 
 export class Owner {
   readonly platform;
-  readonly urls;
+  urls: ReturnType<typeof createURLPolicy> | null;
   readonly styles;
+  readonly allowFocus;
   readonly allowStylesheet;
   readonly allowFormControls;
-  readonly complete;
+  private harden: Hardener | null;
   readonly byReal = new WeakMap<Node, NodeEntry>();
   readonly byWrapper = new WeakMap<object, NodeEntry>();
   private readonly mounts = new Map<
@@ -82,17 +84,20 @@ export class Owner {
   >();
   private readonly unfinished = new WeakSet<NodeEntry>();
   private active = true;
+  private platformUsers = 0;
   private readonly entries = liveEntries();
   readonly internalText = new WeakSet<Node>();
-  private scratchStyle?: CSSStyleDeclaration;
+  private scratchStyle: CSSStyleDeclaration | null = null;
+  document: Document | null;
   constructor(
-    readonly document: Document,
+    document: Document,
     options: SafeDomainOptions = {},
   ) {
+    this.document = document;
     this.platform = capturePlatform(document);
     checkKeys(
       options,
-      ["harden", "urlPolicy", "stylePolicy", "allowStylesheet", "allowFormControls"],
+      ["harden", "urlPolicy", "stylePolicy", "allowStylesheet", "allowFormControls", "allowFocus"],
       "createSafeDomain",
     );
     const option = (name: keyof SafeDomainOptions) => readOwnDataProperty(options, name, "createSafeDomain");
@@ -112,23 +117,34 @@ export class Owner {
     } catch {
       throw error("INVALID_HARDENER", "createSafeDomain");
     }
-    this.complete = <T>(value: T): T => {
-      try {
-        return harden(value);
-      } catch {
-        throw error("INVALID_HARDENER", "harden");
-      }
-    };
+    this.harden = harden as Hardener;
     const flag = (name: keyof SafeDomainOptions, fallback: boolean) => {
       const value = option(name);
       if (value === undefined) return fallback;
       if (typeof value !== "boolean") throw error("INVALID_POLICY", name);
       return value;
     };
+    this.allowFocus = flag("allowFocus", false);
     this.allowFormControls = flag("allowFormControls", true);
     this.allowStylesheet = flag("allowStylesheet", false);
-    this.urls = createURLPolicy(option("urlPolicy") as SafeDomainOptions["urlPolicy"], this.platform.URL);
+    this.urls = createURLPolicy(option("urlPolicy") as SafeDomainOptions["urlPolicy"], this.platform.URL!);
     this.styles = createStylePolicy(option("stylePolicy") as SafeDomainOptions["stylePolicy"]);
+  }
+  complete<T>(value: T): T {
+    const harden = this.harden;
+    if (!harden) throw error("DOCUMENT_DISPOSED", "domain");
+    try {
+      return harden(value);
+    } catch {
+      throw error("INVALID_HARDENER", "harden");
+    }
+  }
+  setURLPolicy(policy?: SafeDomainOptions["urlPolicy"]) {
+    this.assertActive();
+    const urls = createURLPolicy(policy, this.platform.URL!);
+    // Reading a policy proxy can reenter the domain.
+    this.assertActive();
+    this.urls = urls;
   }
   createInternalElement(tag: string) {
     const element = this.platform.create(tag);
@@ -137,6 +153,15 @@ export class Owner {
   }
   scratch(): CSSStyleDeclaration {
     return (this.scratchStyle ??= this.platform.call("HTMLElement", "style", this.createInternalElement("div")));
+  }
+  // Native teardown and synchronous event actions may finish after a reentrant dispose().
+  withPlatform<T>(operation: () => T): T {
+    this.platformUsers++;
+    try {
+      return operation();
+    } finally {
+      if (--this.platformUsers === 0 && this.urls === null) this.clearPlatform();
+    }
   }
   assertActive() {
     if (!this.active) throw error("DOCUMENT_DISPOSED", "domain");
@@ -198,7 +223,10 @@ export class Owner {
     if (!this.placed(entry)) throw error("EXTERNAL_NODE", "placement");
     return entry.real!;
   }
-  private placed(entry: NodeEntry): boolean {
+  isLive(entry: NodeEntry) {
+    return this.active && entry.state === "active" && this.validPlacement(entry);
+  }
+  private validPlacement(entry: NodeEntry): boolean {
     if (this.platform.node("ownerDocument", entry.real!) === this.document) {
       let parent = this.platform.node("parentNode", entry.real!);
       while (parent && !this.mounts.has(parent)) {
@@ -207,6 +235,10 @@ export class Owner {
       }
       if (!parent || (this.mounts.get(parent)?.active && this.isLiveRoot(parent))) return true;
     }
+    return false;
+  }
+  private placed(entry: NodeEntry): boolean {
+    if (this.validPlacement(entry)) return true;
     this.unfinished.delete(entry);
     this.revoke(entry);
     return false;
@@ -235,7 +267,7 @@ export class Owner {
       const snapshot: { id: string; value?: string; checked?: boolean } = {
         id: typeof id === "string" ? id : "",
       };
-      if (e.targetKind) {
+      if (e.targetKind && this.canReadValue(e.targetKind, raw)) {
         const value = this.platform.read(controlInterfaces[e.targetKind], "value", raw);
         if (typeof value === "string") snapshot.value = value;
         if (e.targetKind === "input") {
@@ -311,7 +343,7 @@ export class Owner {
       this.assertActive();
       if (!this.placed(entry)) throw error("EXTERNAL_NODE", "dispose");
     }
-    this.disposeTree(entry.real!, this.platform.node("parentNode", entry.real!));
+    this.withPlatform(() => this.disposeTree(entry.real!, this.platform.node("parentNode", entry.real!)));
   }
   private disposeTree(root: Node, parent: Node | null) {
     const entry = this.byReal.get(root)!;
@@ -368,6 +400,7 @@ export class Owner {
         this.mounts.delete(root);
         claimedRoots.delete(root);
         mount.root = null;
+        if (!this.active && !this.mounts.size) this.finishDisposal();
       }
     } finally {
       mount.releasing = false;
@@ -375,12 +408,23 @@ export class Owner {
   }
   dispose() {
     this.active = false;
-    this.mounts.forEach((_, root) => this.release(root));
+    if (this.mounts.size) this.mounts.forEach((_, root) => this.release(root));
+    else if (this.urls !== null) this.finishDisposal();
+  }
+  private finishDisposal() {
     this.entries.forEach((entry) => {
       this.unfinished.delete(entry);
       this.revoke(entry);
     });
     this.entries.clear();
+    this.harden = null;
+    this.scratchStyle = null;
+    this.urls = null;
+    if (!this.platformUsers) this.clearPlatform();
+  }
+  private clearPlatform() {
+    this.document = null;
+    this.platform.clear();
   }
 }
 

@@ -23,19 +23,15 @@ export function style(owner: Owner, entry: NodeEntry): SafeStyle {
       if (!name || !validStyle(name, value)) return false;
       const scratch = owner.scratch();
       css("setProperty", scratch, name, value);
-      let expected, priority;
+      let expected;
       try {
         expected = css("getPropertyValue", scratch, name);
-        priority = css("getPropertyPriority", scratch, name);
       } finally {
         css("removeProperty", scratch, name);
       }
       if (!expected) return false;
-      css("setProperty", real, name, expected, priority);
-      return (
-        css("getPropertyValue", real, name) === expected &&
-        css("getPropertyPriority", real, name) === priority
-      );
+      css("setProperty", real, name, expected);
+      return css("getPropertyValue", real, name) === expected;
     },
     remove(key) {
       const real = declaration();

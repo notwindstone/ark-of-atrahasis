@@ -4,12 +4,14 @@ import type { PUBLIC_EVENT_CATALOG, ALLOWED_INPUT_TYPES, FORMATTING_TAGS, LIST_T
 export interface SafeDomainOptions {
   harden?: Hardener | undefined;
   allowStylesheet?: boolean | undefined;
+  allowFocus?: boolean | undefined;
   allowFormControls?: boolean | undefined;
   stylePolicy?: SafeStylePolicy | undefined;
   urlPolicy?: SafeURLPolicy | undefined;
 }
 export type SafeDocumentOptions = SafeDomainOptions;
 export interface SafeDomain {
+  setURLPolicy(policy?: SafeURLPolicy): void;
   mount(root: Element | ShadowRoot): SafeDocument;
   dispose(): void;
 }

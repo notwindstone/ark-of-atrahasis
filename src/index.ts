@@ -16,7 +16,7 @@ import type {
 } from "./types.ts";
 export type * from "./types.ts";
 export type { SafeDOMError, SafeDOMErrorCode } from "./errors.ts";
-export type { SafeURLPolicy, SafeURLDecision, SafeStylePolicy, URLSink, URLSinkPolicy } from "./policies.ts";
+export type { SafeURLPolicy, SafeURLDecision, SafeStylePolicy, URLProtocol, URLSink, URLSinkPolicy } from "./policies.ts";
 export { createURLPolicy, createStylePolicy } from "./policies.ts";
 export { isSafeDOMError } from "./errors.ts";
 
@@ -71,7 +71,7 @@ function mount(owner: Owner, root: Element | ShadowRoot, single = false): SafeDo
         }
       }
       const entry = el && owner.byReal.get(el);
-      if (!entry) return null;
+      if (entry?.state !== "active") return null;
       owner.authorized(entry);
       return entry.wrapper as SafeElement;
     },
@@ -85,7 +85,8 @@ function mount(owner: Owner, root: Element | ShadowRoot, single = false): SafeDo
     mount.activate();
     return completed as unknown as SafeDocument;
   } catch (err) {
-    mount.dispose();
+    if (single) owner.dispose();
+    else mount.dispose();
     throw err;
   }
 }
@@ -94,6 +95,7 @@ export function createSafeDomain(document: Document, options?: SafeDomainOptions
   const domain = {
     mount: (root: Element | ShadowRoot) => mount(owner, root),
     dispose: () => owner.dispose(),
+    setURLPolicy: (policy?: SafeDomainOptions["urlPolicy"]) => owner.setURLPolicy(policy),
   };
   try {
     owner.complete(domain);
@@ -105,7 +107,12 @@ export function createSafeDomain(document: Document, options?: SafeDomainOptions
   return domain;
 }
 export function createSafeDocument(root: Element | ShadowRoot, options?: SafeDomainOptions): SafeDocument {
-  if (typeof root !== "object" || root === null || !root.ownerDocument)
+  let document;
+  try {
+    document = root.ownerDocument;
+    if (!document || typeof root !== "object") throw 0;
+  } catch {
     throw error("INVALID_ROOT", "createSafeDocument");
-  return mount(new Owner(root.ownerDocument, options), root, true);
+  }
+  return mount(new Owner(document, options), root, true);
 }

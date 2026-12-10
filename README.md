@@ -26,7 +26,7 @@ IDs, names, label references and CSS selectors use native document semantics. Al
 
 ## Host policy
 
-URL sinks default to denied. Grant individual sinks with a host-selected base and explicit origins.
+URL sinks default to denied. Grant each sink whole origins with `allowedOrigins` or paths with `allowedScopes`. A path scope grants the exact path and its descendants on the same origin. The default protocol is HTTPS. Set `baseURL` to allow relative URLs.
 
 ```ts
 const domain = createSafeDomain(document, {
@@ -38,15 +38,17 @@ const domain = createSafeDomain(document, {
 });
 ```
 
-The default inline style policy grants the safe property catalog. Read, write and remove declarations through `node.style.get`, `set` and `remove`. A rejected write returns false. Use `{ denyAll: true }` to disable inline styles. Full stylesheets require `allowStylesheet: true`. **Enable this only after the host enforces a resource CSP in the iframe that blocks unauthorized external CSS resources.** The sandbox attribute alone does not enforce a resource policy. Document-level sheets apply across mount aliases. Shadow-root sheets live inside their mount.
+The host can call `domain.setURLPolicy(policy)` to change future URL writes across all mounts. Calling it without an argument restores the default denial. Existing URL attributes keep their values.
 
-Safe form controls are enabled by default. Set `allowFormControls: false` to disable their factories. Image URL grants are independent. Run SES lockdown before handing capabilities to a compartment. Ark uses the ambient SES hardener when available and otherwise recursively freezes its facades. The host may supply a trusted recursive `harden` function.
+The default inline style policy grants the safe property catalog. Read, write and remove declarations through `node.style.get`, `set` and `remove`. A rejected write returns false. Use `{ denyAll: true }` to disable inline styles. Full stylesheets require `allowStylesheet: true`. **Enable this only after the host enforces a resource CSP in the iframe that blocks unauthorized external CSS resources.** The sandbox attribute alone does not enforce a resource policy. Document-level sheets apply across mount aliases. Mounts inside a shadow tree insert their sheets into the enclosing shadow root.
+
+Programmatic `focus()` requires `allowFocus: true`. Guests can always call `blur()` on a live element. Safe form controls are enabled by default. Set `allowFormControls: false` to disable their factories. Image URL grants are independent. Run SES lockdown before handing capabilities to a compartment. Ark uses the ambient SES hardener when available and otherwise recursively freezes its facades. The host may supply a trusted recursive `harden` function.
 
 ## Entry points and migration from 0.3.1
 
 - Import `createSafeDocument`, `createSafeDomain`, the two policy compilers and `isSafeDOMError` from `ark-of-atrahasis`. Pass a root object instead of a string ID. Errors are frozen records with a code, message and operation.
-- Worker bridges and compilers import the DOM-free catalogs, primitive validators, `validateFactory` and `validStyle` from `ark-of-atrahasis/validators`. Kaede can use a factory mount and one mount per alias in the same domain. Only trusted host code should import `getRealNode(domain, wrapper)` from `ark-of-atrahasis/host`.
+- Worker bridges and compilers import the DOM-free catalogs, primitive validators, `validateFactory` and `validStyle` from `ark-of-atrahasis/validators`. Import `createURLPolicy` and `createStylePolicy` from `ark-of-atrahasis/policies` to preflight policies in a worker. Kaede can use a factory mount and one mount per alias in the same domain. Only trusted host code should import `getRealNode(domain, wrapper)` from `ark-of-atrahasis/host`.
 - Decagrammaton should emit `createParagraph()` for paragraphs and `createTextNode()` for raw text. Convert static HTML attributes in `Decagrammaton::genAttr()`, including boolean presence and numeric literals. Pass primitive values of the declared type through the worker bridge. Read back browser-normalized control values with `getValue()`.
 - Replace direct style assignments with `style.set(property, value)`. Register events with the named methods or `addEventListener(type, handler, options)`. Targets are readonly snapshots. The three native event actions remain available only during synchronous dispatch. Worker bridges can request cancellation or propagation control through boolean declarative options on registration.
 
-Run `bun install` and `bun run check` to typecheck, build all three entry points and run the contract tests.
+Run `bun install` and `bun run check` to typecheck, build the package and run the contract tests.

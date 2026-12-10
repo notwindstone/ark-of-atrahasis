@@ -246,24 +246,24 @@ test("unreadable control value leaves the rest of a frozen event available", () 
   }
 });
 
-test("select mousemove projects its value without traversing options", () => {
+test("select mousemove reads the value once for an owned option tree", () => {
   const { domain, root, win } = fixture();
-  const doc = domain.mount(root()), select = doc.createSelect();
+  const doc = domain.mount(root()), select = doc.createSelect(), option = doc.createOption();
+  option.setValue("one");
+  select.appendChild(option);
+  select.setValue("one");
   doc.appendChild(select);
-  for (let i = 0; i < 100; i++) select.appendChild(doc.createOption());
-  const p = owners.get(domain)!.platform, node = p.node, read = p.read;
-  let siblings = 0, values = 0, calls = 0;
-  p.node = (key, ...args) => {
-    if (key === "firstChild" || key === "nextSibling") siblings++;
-    return node(key, ...args);
-  };
+  const p = owners.get(domain)!.platform, read = p.read;
+  let values = 0;
   p.read = (iface, key, ...args) => {
     if (iface === "HTMLSelectElement" && key === "value") values++;
     return read(iface, key, ...args);
   };
-  select.onMouseMove(() => calls++);
+  let target: unknown;
+  select.onMouseMove(event => { target = event.target; });
   getRealNode(domain, select)!.dispatchEvent(new win.MouseEvent("mousemove") as unknown as Event);
-  expect([calls, siblings, values]).toEqual([1, 0, 1]);
+  expect(target).toEqual({ id: "", value: "one" });
+  expect(values).toBe(1);
 });
 
 test("a target placement getter failure leaves the bubbling event available", () => {
@@ -282,4 +282,24 @@ test("a target placement getter failure leaves the bubbling event available", ()
   raw.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
   expect(delivered?.target).toEqual({ id: "" });
   expect(Object.isFrozen(delivered)).toBe(true);
+});
+
+test("touch snapshots support indexed and item-based lists when the realm hides TouchList", () => {
+  const { win, document, root } = fixture();
+  Reflect.deleteProperty(win, "TouchList");
+  expect(Reflect.get(win, "TouchList")).toBeUndefined();
+  const domain = createSafeDomain(document), mount = domain.mount(root()), div = mount.createDiv();
+  div.setId("pad");
+  const raw = getRealNode(domain, div)!;
+  const point = new win.Touch({ identifier: 17, target: raw as never });
+  const indexed = Object.assign(Object.create({ get length() { return 1; } }), { 0: point });
+  const byItem = { length: 1, item(i: number) { return i === 0 ? point : null; } };
+  let snapshot: unknown;
+  div.onTouchStart(event => { snapshot = event; });
+  raw.dispatchEvent(new win.TouchEvent("touchstart", {
+    touches: indexed,
+    changedTouches: byItem as never,
+  }) as unknown as Event);
+  const expected = [{ identifier: 17, target: { id: "pad" } }];
+  expect(snapshot).toMatchObject({ touches: expected, changedTouches: expected, targetTouches: [] });
 });

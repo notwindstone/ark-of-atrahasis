@@ -47,14 +47,33 @@ function scalars(p: Platform, raw: object, spec: Fields[], out: Record<string, u
     }
 }
 
-function snapshotTouchList(owner: Owner, list: any) {
+function* touchEntries(p: Platform, list: TouchList | Touch[]) {
+  if (Array.isArray(list)) {
+    for (let i = 0; i < list.length; i++) yield list[i];
+  } else if (p.hasTouchListItem) {
+    const length = p.event("TouchList", "length", list);
+    for (let i = 0; i < length; i++) yield p.call("TouchList", "item", list, i);
+  } else {
+    // Web IDL exposes own indexed entries even when the realm hides the interface.
+    const length = Object.getOwnPropertyDescriptor(list, "length")?.value;
+    const item = Object.getOwnPropertyDescriptor(list, "item")?.value;
+    if (length !== undefined && !Number.isSafeInteger(length)) return;
+    for (let i = 0; length === undefined || i < length; i++) {
+      let entry = Object.getOwnPropertyDescriptor(list, i)?.value;
+      if (!entry && length !== undefined && typeof item === "function") {
+        entry = Reflect.apply(item, list, [i]);
+      }
+      if (!entry) break;
+      yield entry;
+    }
+  }
+}
+
+function snapshotTouchList(owner: Owner, list: TouchList | Touch[] | undefined) {
   if (!list) return [];
   const p = owner.platform;
-  const array = Array.isArray(list);
-  const length = array ? list.length : p.event("TouchList", "length", list);
   const touches = [];
-  for (let i = 0; i < length; i++) {
-    const raw = array ? list[i] : p.call("TouchList", "item", list, i);
+  for (const raw of touchEntries(p, list)) {
     const touch = {
       target: owner.resolveEventTarget(p.event("Touch", "target", raw)) ?? {
         id: "",
@@ -149,7 +168,7 @@ export function eventMethods(owner: Owner, e: NodeEntry) {
     const listener = (raw: Event) => {
       if (!active || !owner.canDispatch(e)) return;
       for (const action of actions) owner.platform.call("Event", action, raw);
-      dispatch(owner, raw, type, event.kind, handler);
+      owner.withPlatform(() => dispatch(owner, raw, type, event.kind, handler));
     };
     const native = (op: string) => owner.platform.call("EventTarget", op, e.real!, type, listener);
     native("addEventListener");

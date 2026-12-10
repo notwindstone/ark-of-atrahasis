@@ -25,6 +25,9 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
   }
   function dispose() {
     if (disposing || (state === "disposed" && !sheets.has(dispose))) return;
+    owner.withPlatform(remove);
+  }
+  function remove() {
     disposing = true;
     try {
       state = "disposed";
@@ -77,7 +80,8 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
 
 function resolveParent(owner: Owner, root: Node): Node | null {
   const p = owner.platform;
-  return p.isShadowRoot(root)
-    ? root
-    : (p.call("Document", "head", owner.document) ?? p.call("Document", "documentElement", owner.document));
+  const tree = p.node("getRootNode", root);
+  return p.isShadowRoot(tree)
+    ? tree
+    : (p.call("Document", "head", owner.document!) ?? p.call("Document", "documentElement", owner.document!));
 }

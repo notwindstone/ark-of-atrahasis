@@ -269,3 +269,87 @@ test("table span bounds and scope follow the cell kind", () => {
   // @ts-expect-error Only header cells expose scope.
   expect(td.setScope).toBeUndefined();
 });
+
+test("an element mount in a closed shadow tree inserts and removes styles in that tree", () => {
+  const { domain, root, document } = fixture({ allowStylesheet: true });
+  const shadow = root().attachShadow({ mode: "closed" });
+  const section = shadow.appendChild(document.createElement("section"));
+  const doc = domain.mount(section.appendChild(document.createElement("div")));
+  const sheet = doc.createStyle();
+  sheet.setCSS("p { color: red }");
+  expect(shadow.querySelector("style")?.textContent).toBe(sheet.getCSS());
+  expect(document.head.querySelector("style")).toBeNull();
+  doc.dispose();
+  expect(shadow.querySelector("style")).toBeNull();
+});
+
+test("inline style writes replace important declarations with ordinary declarations", () => {
+  const { domain, root } = fixture();
+  const div = domain.mount(root()).createDiv();
+  const raw = getRealNode(domain, div) as HTMLElement;
+  raw.style.setProperty("color", "red", "important");
+  expect(div.style.set("color", "blue")).toBe(true);
+  expect(raw.style.getPropertyValue("color")).toBe("blue");
+  expect(raw.style.getPropertyPriority("color")).toBe("");
+  expect(div.style.set("color", "red !important")).toBe(false);
+  expect(raw.style.getPropertyValue("color")).toBe("blue");
+  expect(raw.style.getPropertyPriority("color")).toBe("");
+});
+
+test("URL scopes grant exact paths and descendants on the configured origin", () => {
+  const urls = createURLPolicy({ sinks: { "anchor.href": {
+    allowedOrigins: ["https://whole.test"],
+    allowedScopes: ["https://one.test/a", "https://one.test/x/", "https://two.test/"],
+  } } });
+  for (const url of ["https://one.test/a", "https://one.test/a/", "https://one.test/a/b",
+    "https://one.test/x/", "https://one.test/x/y", "https://two.test/any", "https://whole.test/path"]) {
+    expect(urls.decide("anchor.href", url)).toEqual({ allowed: true, url });
+  }
+  for (const url of ["/a", "//one.test/a", "https://one.test/ab", "https://one.test/x",
+    "https://one.test/a/../outside", "https://one.test/a%2Fb", "https://other.test/a",
+    "http://one.test/a", "https://one.test:444/a", "https://one.test/a?", "https://one.test/a#",
+    "https://user@one.test/a", "blob:https://two.test/path"]) {
+    expect(urls.decide("anchor.href", url).allowed).toBe(false);
+  }
+  const opts = { baseURL: "http://local.test/app/", sinks: { "image.src": {
+    allowedProtocols: ["http:"], allowedScopes: ["http://local.test/app"], allowQuery: true, allowFragment: true,
+  } } } as const;
+  expect(createURLPolicy(opts).decide("image.src", "file?q#f")).toEqual({
+    allowed: true, url: "http://local.test/app/file?q#f",
+  });
+});
+
+test("URL policy compilation rejects invalid grants even alongside a valid origin", () => {
+  const allowedOrigins = ["https://host.test"];
+  for (const rule of [{}, { allowedOrigins: [], allowedScopes: [] }, { allowedOrigins: ["http://localhost:3000"] },
+    ...["/relative", "http://host.test", "ftp://host.test", "https://user@host.test",
+      "https://u:p@host.test", "https://host.test/path?", "https://host.test/path?q", "https://host.test/path#",
+      "https://host.test/path#fragment"].map(scope => ({ allowedOrigins, allowedScopes: [scope] }))]) {
+    fails("INVALID_POLICY", () => createURLPolicy({ sinks: { "anchor.href": rule } }));
+  }
+});
+
+test("host policy replacement applies atomically to existing wrappers across mounts", () => {
+  const { domain, root } = fixture();
+  const first = domain.mount(root()), second = domain.mount(root());
+  const a = first.createAnchor(), b = second.createAnchor();
+  expect("setURLPolicy" in first).toBe(false);
+  domain.setURLPolicy({ sinks: { "anchor.href": { allowedScopes: ["https://a.test/p"] } } });
+  a.setHref("https://a.test/p");
+  fails("URL_DENIED", () => a.setHref("/p"));
+  fails("INVALID_POLICY", () => domain.setURLPolicy({ sinks: { "anchor.href": {} } }));
+  b.setHref("https://a.test/p/child");
+  domain.setURLPolicy({ baseURL: "https://b.test/", sinks: { "anchor.href": { allowedOrigins: ["https://b.test"] } } });
+  for (const node of [a, b]) {
+    fails("URL_DENIED", () => node.setHref("https://a.test/p"));
+    node.setHref("next");
+    expect((getRealNode(domain, node) as Element).getAttribute("href")).toBe("https://b.test/next");
+  }
+  domain.setURLPolicy();
+  fails("URL_DENIED", () => a.setHref("https://b.test/"));
+  const closingPolicy = new Proxy({ sinks: {} }, {
+    ownKeys(target) { domain.dispose(); return Reflect.ownKeys(target); },
+  });
+  fails("DOCUMENT_DISPOSED", () => domain.setURLPolicy(closingPolicy));
+  fails("DOCUMENT_DISPOSED", () => domain.setURLPolicy());
+});
