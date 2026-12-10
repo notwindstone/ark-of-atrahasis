@@ -285,6 +285,32 @@ test.each([
   for (const receiver of descendantsRead) expect(selected.contains(receiver)).toBe(true);
 });
 
+test("multiple select change snapshots use the first selected option", () => {
+  const { domain, root, win } = fixture();
+  const doc = domain.mount(root()), select = doc.createSelect();
+  select.setMultiple(true);
+  doc.appendChild(select);
+  const first = doc.createOption(), second = doc.createOption();
+  first.setValue("first");
+  second.setValue("second");
+  select.appendChild(first);
+  select.appendChild(second);
+  let event: SafeEvent | undefined;
+  select.onChange(e => { event = e; });
+  function check(expected: string) {
+    getRealNode(domain, select)!.dispatchEvent(new win.Event("change") as unknown as Event);
+    expect(select.getValue()).toBe(expected);
+    expect(event?.target.value).toBe(select.getValue());
+  }
+  second.setSelected(true);
+  check("second");
+  first.setSelected(true);
+  check("first");
+  first.setSelected(false);
+  second.setSelected(false);
+  check("");
+});
+
 test.each(["", "   ", "secret"])("implicit option values require owned text (%j)", text => {
   const { domain, root, win, document } = fixture();
   const doc = domain.mount(root()), select = doc.createSelect(), option = doc.createOption();

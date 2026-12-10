@@ -29,7 +29,7 @@ const members = {
   HTMLInputElement: "type value checked disabled readOnly required multiple",
   HTMLTextAreaElement: "value disabled readOnly required",
   HTMLSelectElement: "value selectedIndex options disabled multiple required",
-  HTMLOptionsCollection: "item",
+  HTMLOptionsCollection: "length item",
   HTMLOptionElement: "value selected disabled",
   HTMLButtonElement: "type value disabled",
   HTMLOutputElement: "value",

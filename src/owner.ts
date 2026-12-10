@@ -269,9 +269,23 @@ export class Owner {
       return;
     }
     const index = p.read("HTMLSelectElement", "selectedIndex", node);
-    if (typeof index !== "number" || index < 0) return "";
+    if (typeof index !== "number" || (index < 0 && !p.read("HTMLSelectElement", "multiple", node))) return "";
     const options = p.read("HTMLSelectElement", "options", node);
-    const selected = options ? p.call("HTMLOptionsCollection", "item", options, index) : null;
+    if (!options) return "";
+    let selected: HTMLOptionElement | null = null;
+    if (index >= 0) {
+      selected = p.call("HTMLOptionsCollection", "item", options, index);
+    } else {
+      // Happy DOM can report -1 with a selection; see "multiple select change snapshots" in event.test.ts.
+      const length = p.call("HTMLOptionsCollection", "length", options);
+      for (let i = 0; i < length; i++) {
+        const option = p.call("HTMLOptionsCollection", "item", options, i);
+        if (p.call("HTMLOptionElement", "selected", option)) {
+          selected = option;
+          break;
+        }
+      }
+    }
     if (!selected) return "";
     const entry = this.byReal.get(selected);
     if (!entry || !this.isLive(entry)) return;
