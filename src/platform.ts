@@ -54,32 +54,32 @@ type Interface = keyof typeof members;
 type Operation = (receiver: object, ...args: unknown[]) => any;
 
 export function capturePlatform(doc: Document | null) {
-  let view, URLImpl;
+  const calls = new Map<string, Operation>();
+  let URLImpl;
   try {
-    view = doc?.defaultView;
+    const view = doc?.defaultView;
     if (!view || view.document !== doc) throw 0;
     URLImpl = view.URL;
-    if (typeof URLImpl !== "function") throw 0;
-  } catch {
-    throw error("INVALID_ROOT", "createSafeDomain");
-  }
-  const calls = new Map<string, Operation>();
-  for (const [name, fields] of Object.entries(members)) {
-    const proto = Reflect.get(view, name)?.prototype;
-    for (const field of fields.split(" ")) {
-      let descriptor;
-      for (let obj = proto; obj && !descriptor; obj = Object.getPrototypeOf(obj))
-        descriptor = Object.getOwnPropertyDescriptor(obj, field);
-      if (!descriptor) continue;
-      for (const [suffix, fn] of [
-        ["", descriptor.get ?? descriptor.value],
-        ["=", descriptor.set],
-      ] as const) {
-        if (typeof fn !== "function") continue;
-        const key = name + "." + field + suffix;
-        calls.set(key, (receiver, ...args) => Reflect.apply(fn, receiver, args));
+    new URLImpl("https://example.invalid");
+    for (const [name, fields] of Object.entries(members)) {
+      const proto = Reflect.get(view, name)?.prototype;
+      for (const field of fields.split(" ")) {
+        let descriptor;
+        for (let obj = proto; obj && !descriptor; obj = Object.getPrototypeOf(obj))
+          descriptor = Object.getOwnPropertyDescriptor(obj, field);
+        if (!descriptor) continue;
+        for (const [suffix, fn] of [
+          ["", descriptor.get ?? descriptor.value],
+          ["=", descriptor.set],
+        ] as const) {
+          if (typeof fn !== "function") continue;
+          const key = name + "." + field + suffix;
+          calls.set(key, (receiver, ...args) => Reflect.apply(fn, receiver, args));
+        }
       }
     }
+  } catch {
+    throw error("INVALID_ROOT", "createSafeDomain");
   }
   function call(iface: Interface, member: string, receiver: object, ...args: unknown[]) {
     const op = calls.get(iface + "." + member);

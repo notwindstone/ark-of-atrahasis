@@ -224,3 +224,13 @@ test("focus requires host opt-in and blur remains available", () => {
   }
   fails("INVALID_POLICY", () => createSafeDomain(document, { allowFocus: 1 as never }));
 });
+
+test.each([
+  ["URL", { value: () => {} }],
+  ["HTMLOptionsCollection", { get() { throw Error("unavailable interface"); } }],
+] as const)("both domain constructors reject an unusable window %s", (key, descriptor) => {
+  const { win, document, root } = fixture(), element = root();
+  Object.defineProperty(win, key, { configurable: true, ...descriptor });
+  fails("INVALID_ROOT", () => createSafeDomain(document));
+  fails("INVALID_ROOT", () => createSafeDocument(element));
+});

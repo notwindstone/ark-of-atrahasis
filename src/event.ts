@@ -103,7 +103,10 @@ function nativeEventCell(p: Platform | undefined, raw: Event | undefined) {
     },
   };
 }
-function dispatch(owner: Owner, listener: NodeEntry, raw: Event, type: string, kind: Kind, handler: EventHandler) {
+function dispatch(
+  owner: Owner, listener: NodeEntry, raw: Event, type: string, kind: Kind,
+  handler: EventHandler, isActive: () => boolean,
+) {
   const p = owner.platform;
   const cell = nativeEventCell(p, raw);
   try {
@@ -134,7 +137,7 @@ function dispatch(owner: Owner, listener: NodeEntry, raw: Event, type: string, k
       for (const key of ["touches", "targetTouches", "changedTouches"])
         snapshot[key] = snapshotTouchList(owner, p.event("TouchEvent", key, raw));
     const event = owner.complete(snapshot) as unknown as SafeEvent;
-    if (!owner.canDispatch(listener)) return;
+    if (!isActive() || !owner.canDispatch(listener)) return;
     if (target && rawTarget !== current && !owner.canDispatch(owner.byReal.get(rawTarget)!)) return;
     handler(event);
   } finally {
@@ -168,17 +171,19 @@ export function eventMethods(owner: Owner, e: NodeEntry) {
     // A Proxy trap in the options record can reenter the mount.
     if (options !== undefined) owner.authorized(e);
     let active = false;
+    const isActive = () => active;
     const listener = (raw: Event) => {
       if (!active || !owner.canDispatch(e)) return;
       for (const action of actions) owner.platform.call("Event", action, raw);
-      owner.withPlatform(() => dispatch(owner, e, raw, type, event.kind, handler));
+      owner.withPlatform(() => dispatch(owner, e, raw, type, event.kind, handler, isActive));
     };
     const native = (op: string) => owner.platform.call("EventTarget", op, e.real!, type, listener);
     native("addEventListener");
     const cleanup = owner.track(e, () => {
+      active = false;
       native("removeEventListener");
     });
-    active = true;
+    active = e.listeners?.has(cleanup) === true;
     return cleanup;
   }
   return {

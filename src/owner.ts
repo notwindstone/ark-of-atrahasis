@@ -268,16 +268,17 @@ export class Owner {
       if (this.canReadValue(kind, node)) return p.read(controlInterfaces[kind], "value", node);
       return;
     }
-    const index = p.call("HTMLSelectElement", "selectedIndex", node);
-    if (index < 0) return "";
-    const options = p.call("HTMLSelectElement", "options", node);
-    const selected = p.call("HTMLOptionsCollection", "item", options, index);
+    const index = p.read("HTMLSelectElement", "selectedIndex", node);
+    if (typeof index !== "number" || index < 0) return "";
+    const options = p.read("HTMLSelectElement", "options", node);
+    const selected = options ? p.call("HTMLOptionsCollection", "item", options, index) : null;
     if (!selected) return "";
     const entry = this.byReal.get(selected);
     if (!entry || !this.isLive(entry)) return;
-    const value = p.read("HTMLSelectElement", "value", node);
-    if (value === "" || p.call("Element", "getAttribute", selected, "value") !== null) return value;
-    if (!this.hasForeignDescendant(selected)) return value;
+    const attr = p.call("Element", "getAttribute", selected, "value");
+    if (typeof attr === "string") return attr;
+    if (this.hasForeignDescendant(selected)) return;
+    return p.read("HTMLOptionElement", "value", selected);
   }
   resolveEventTarget(raw: Node | null): SafeEventTargetSnapshot | null {
     try {

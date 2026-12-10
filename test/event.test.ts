@@ -246,48 +246,60 @@ test("unreadable control value leaves the rest of a frozen event available", () 
   }
 });
 
-test("select mousemove projects its value without traversing options", () => {
+test.each([
+  { count: 100, explicit: true },
+  { count: 10, explicit: false },
+  { count: 100, explicit: false },
+])("select mousemove with $count options and explicit=$explicit reads one selection", ({ count, explicit }) => {
   const { domain, root, win } = fixture();
   const doc = domain.mount(root()), select = doc.createSelect();
   doc.appendChild(select);
-  for (let i = 0; i < 100; i++) select.appendChild(doc.createOption());
+  for (let i = 0; i < count; i++) {
+    const option = doc.createOption();
+    option.setText(`label ${i}`);
+    if (explicit) option.setValue(`value ${i}`);
+    select.appendChild(option);
+  }
+  const raw = getRealNode(domain, select) as HTMLSelectElement;
+  raw.selectedIndex = count - 1;
+  const selected = raw.options.item(count - 1)!;
+  const descendantsRead: Node[] = [];
+  let indexReads = 0, selectValueReads = 0;
   const p = owners.get(domain)!.platform, node = p.node, read = p.read;
-  let siblings = 0, values = 0, calls = 0;
-  p.node = (key, ...args) => {
-    if (key === "firstChild" || key === "nextSibling") siblings++;
-    return node(key, ...args);
+  p.node = (key, receiver, ...args) => {
+    if (key === "firstChild" || key === "nextSibling") descendantsRead.push(receiver);
+    return node(key, receiver, ...args);
   };
   p.read = (iface, key, ...args) => {
-    if (iface === "HTMLSelectElement" && key === "value") values++;
+    if (iface === "HTMLSelectElement" && key === "selectedIndex") indexReads++;
+    if (iface === "HTMLSelectElement" && key === "value") selectValueReads++;
     return read(iface, key, ...args);
-  };
-  select.onMouseMove(() => calls++);
-  getRealNode(domain, select)!.dispatchEvent(new win.MouseEvent("mousemove") as unknown as Event);
-  expect([calls, siblings, values]).toEqual([1, 0, 1]);
-});
-
-test("select mousemove projects an explicit option value without descendant reads", () => {
-  const { domain, root, win, document } = fixture();
-  const doc = domain.mount(root()), select = doc.createSelect();
-  doc.appendChild(select);
-  for (let i = 0; i < 99; i++) select.appendChild(doc.createOption());
-  const option = doc.createOption();
-  option.setValue("last");
-  select.appendChild(option);
-  select.setValue("last");
-  getRealNode(domain, option)!.appendChild(document.createTextNode("label"));
-
-  const p = owners.get(domain)!.platform, node = p.node;
-  let siblings = 0;
-  p.node = (key, ...args) => {
-    if (key === "firstChild" || key === "nextSibling") siblings++;
-    return node(key, ...args);
   };
   let target: unknown;
   select.onMouseMove(event => { target = event.target; });
-  getRealNode(domain, select)!.dispatchEvent(new win.MouseEvent("mousemove") as unknown as Event);
-  expect(target).toEqual({ id: "", value: "last" });
-  expect(siblings).toBe(0);
+  raw.dispatchEvent(new win.MouseEvent("mousemove") as unknown as Event);
+  expect(target).toEqual({ id: "", value: `${explicit ? "value" : "label"} ${count - 1}` });
+  expect(selectValueReads).toBe(0);
+  expect(indexReads).toBe(1);
+  expect(descendantsRead.length).toBe(explicit ? 0 : 3);
+  for (const receiver of descendantsRead) expect(selected.contains(receiver)).toBe(true);
+});
+
+test.each(["", "   ", "secret"])("implicit option values require owned text (%j)", text => {
+  const { domain, root, win, document } = fixture();
+  const doc = domain.mount(root()), select = doc.createSelect(), option = doc.createOption();
+  select.appendChild(option);
+  doc.appendChild(select);
+  const rawOption = getRealNode(domain, option) as HTMLOptionElement;
+  rawOption.appendChild(document.createTextNode(text));
+  const raw = getRealNode(domain, select)!;
+  let target: unknown;
+  select.onChange(event => { target = event.target; });
+  raw.dispatchEvent(new win.Event("change") as unknown as Event);
+  expect(target).toEqual({ id: "" });
+  rawOption.value = "";
+  raw.dispatchEvent(new win.Event("change") as unknown as Event);
+  expect(target).toEqual({ id: "", value: "" });
 });
 
 test("select snapshots check only the option supplying the value", () => {
@@ -308,8 +320,14 @@ test("select snapshots check only the option supplying the value", () => {
   expect(project(0)).toEqual({ id: "", value: "owned label" });
   expect(project(1)).toEqual({ id: "" });
   expect(project(-1)).toEqual({ id: "", value: "" });
-  getRealNode(domain, owned)!.appendChild(document.createTextNode("label"));
+  const rawOption = getRealNode(domain, owned) as HTMLOptionElement;
+  rawOption.appendChild(document.createTextNode("label"));
   expect(project(0)).toEqual({ id: "" });
+
+  rawOption.value = "explicit";
+  raw.appendChild(document.createElement("optgroup")).appendChild(rawOption);
+  expect(raw.options.item(1)).toBe(rawOption);
+  expect(project(1)).toEqual({ id: "" });
 });
 
 test.each(["domain", "button", "bubbling target"] as const)("snapshot hardener can dispose the %s before click delivery", mode => {
@@ -331,6 +349,30 @@ test.each(["domain", "button", "bubbling target"] as const)("snapshot hardener c
   const listener = mode === "bubbling target" ? parent : button;
   listener.onClick(() => calls++);
   getRealNode(domain, button)!.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+  expect(calls).toBe(0);
+});
+
+test("unsubscribing during snapshot hardening cancels this click and subsequent clicks", () => {
+  let unsubscribe = () => {};
+  let snapshots = 0;
+  const { domain, root, win } = fixture({
+    harden(value) {
+      if (value && typeof value === "object") {
+        if ("nested" in value) Object.freeze(value.nested);
+        if ("type" in value && value.type === "click") {
+          snapshots++;
+          unsubscribe();
+        }
+      }
+      return Object.freeze(value);
+    },
+  });
+  const button = domain.mount(root()).createButton();
+  let calls = 0;
+  unsubscribe = button.onClick(() => calls++);
+  const raw = getRealNode(domain, button)!;
+  for (let i = 0; i < 2; i++) raw.dispatchEvent(new win.Event("click") as unknown as Event);
+  expect(snapshots).toBe(1);
   expect(calls).toBe(0);
 });
 
