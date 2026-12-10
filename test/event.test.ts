@@ -292,7 +292,7 @@ test("multiple select change snapshots use the first selected option", () => {
   doc.appendChild(select);
   const first = doc.createOption(), second = doc.createOption();
   first.setValue("first");
-  second.setValue("second");
+  second.setValue("chosen");
   select.appendChild(first);
   select.appendChild(second);
   let event: SafeEvent | undefined;
@@ -303,10 +303,14 @@ test("multiple select change snapshots use the first selected option", () => {
     expect(event?.target.value).toBe(select.getValue());
   }
   second.setSelected(true);
-  check("second");
+  check("chosen");
   first.setSelected(true);
   check("first");
   first.setSelected(false);
+  second.setSelected(false);
+  check("");
+  select.setValue("chosen");
+  check("chosen");
   second.setSelected(false);
   check("");
 });

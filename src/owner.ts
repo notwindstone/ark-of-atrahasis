@@ -269,14 +269,15 @@ export class Owner {
       return;
     }
     const index = p.read("HTMLSelectElement", "selectedIndex", node);
-    if (typeof index !== "number" || (index < 0 && !p.read("HTMLSelectElement", "multiple", node))) return "";
+    const multiple = p.read("HTMLSelectElement", "multiple", node);
+    if (typeof index !== "number" || (index < 0 && !multiple)) return "";
     const options = p.read("HTMLSelectElement", "options", node);
     if (!options) return "";
-    let selected: HTMLOptionElement | null = null;
-    if (index >= 0) {
-      selected = p.call("HTMLOptionsCollection", "item", options, index);
-    } else {
-      // Happy DOM can report -1 with a selection; see "multiple select change snapshots" in event.test.ts.
+    let selected: HTMLOptionElement | null =
+      index >= 0 ? p.call("HTMLOptionsCollection", "item", options, index) : null;
+    // Happy DOM can retain a stale index. See "multiple select change snapshots" in event.test.ts.
+    if (multiple && (!selected || !p.read("HTMLOptionElement", "selected", selected))) {
+      selected = null;
       const length = p.call("HTMLOptionsCollection", "length", options);
       for (let i = 0; i < length; i++) {
         const option = p.call("HTMLOptionsCollection", "item", options, i);
