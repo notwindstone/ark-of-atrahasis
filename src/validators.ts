@@ -19,6 +19,10 @@ export function requireIntegerInRange(v: unknown, min: number, max: number, op =
   return n;
 }
 const words = (s: string) => Object.freeze(s.split(/\s+/));
+export const VOID_TAGS = Object.freeze(["input", "img", "br", "hr", "wbr", "col", "source", "track"] as const);
+export const FORM_CONTROL_TAGS = Object.freeze([
+  "input", "textarea", "select", "option", "optgroup", "button", "fieldset", "legend", "label", "output",
+] as const);
 export const ALLOWED_INPUT_TYPES = Object.freeze([
   "text",
   "number",

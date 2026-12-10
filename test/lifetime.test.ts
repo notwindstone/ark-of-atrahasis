@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { createContext } from "node:vm";
 import { createSafeDocument, createSafeDomain, type SafeEvent } from "../src/index.ts";
 import { getRealNode } from "../src/host.ts";
 import { scanCSSNetworkRisk } from "../src/validators.ts";
@@ -328,7 +329,7 @@ test("direct foreign text stays private and text replacement revokes owned child
   fails("NODE_DISPOSED", () => span.getText());
 });
 
-test("explicit control value access rejects foreign descendants", () => {
+test("control methods and event snapshots protect values with foreign descendants", () => {
   const { domain, root, document, win } = fixture();
   const mount = domain.mount(root());
   for (const control of [
@@ -341,6 +342,12 @@ test("explicit control value access rejects foreign descendants", () => {
     const foreign =
       raw.tagName === "SELECT" ? document.createElement("option") : document.createTextNode("host");
     raw.appendChild(foreign);
+    control.setId("control");
+    let snapshot: SafeEvent | undefined;
+    control.onChange(event => { snapshot = event; });
+    raw.dispatchEvent(new win.Event("change") as unknown as Event);
+    expect(snapshot?.target).toEqual({ id: "control" });
+    expect(snapshot?.currentTarget).toEqual({ id: "control" });
     fails("EXTERNAL_NODE", () => control.getValue());
     fails("EXTERNAL_NODE", () => control.setValue("new"));
     expect(raw.firstChild).toBe(foreign);
@@ -478,6 +485,21 @@ test("setting output value revokes replaced descendants and listeners", () => {
   fails("NODE_DISPOSED", () => button.getText());
   raw.dispatchEvent(new win.Event("click") as unknown as Event);
   expect(calls).toBe(0);
+});
+
+test("stylesheet access follows the mount's enclosing shadow tree", () => {
+  const { domain, document, root } = fixture({ allowStylesheet: true });
+  const first = root().attachShadow({ mode: "open" }), second = root().attachShadow({ mode: "open" });
+  const element = first.appendChild(document.createElement("section"));
+  const sheet = domain.mount(element).createStyle(), style = first.querySelector("style")!;
+  sheet.setCSS("p { color: red }");
+  second.appendChild(element);
+  fails("EXTERNAL_NODE", () => sheet.getCSS());
+  fails("EXTERNAL_NODE", () => sheet.setCSS("p { color: blue }"));
+  expect(style.textContent).toBe("p { color: red }");
+  expect(style.parentNode).toBe(first);
+  sheet.dispose();
+  expect(first.querySelector("style")).toBeNull();
 });
 
 test("stylesheets check live head placement and tolerate reentrant disposal", () => {
@@ -787,4 +809,195 @@ test("setText stops when its first removal adopts the mount root", () => {
   } finally {
     proto.removeChild = remove;
   }
+});
+
+test.each(["domain disposal", "retried stylesheet removal"])("iframe wrappers release the window and document after %s", async mode => {
+  const parent = fixture().document;
+  function allocate() {
+    const frame = parent.createElement("iframe");
+    frame.srcdoc = "<body></body>";
+    parent.body.appendChild(frame);
+    const document = frame.contentDocument!, win = document.defaultView!;
+    const refs = [new WeakRef(win), new WeakRef(document)];
+    const remove = win.Node.prototype.removeChild;
+    let failRemoval = mode === "retried stylesheet removal";
+    win.Node.prototype.removeChild = function (child) {
+      if (failRemoval && child.nodeName === "STYLE") {
+        failRemoval = false;
+        throw Error("transient stylesheet removal failure");
+      }
+      return remove.call(this, child) as typeof child;
+    };
+    let domain: ReturnType<typeof createSafeDomain>;
+    try {
+      domain = createSafeDomain(document, {
+        allowStylesheet: true,
+        harden(value) {
+          if (value && typeof value === "object" && "nested" in value) win.Object.freeze(value.nested);
+          return win.Object.freeze(value);
+        },
+      });
+    } finally {
+      win.Node.prototype.removeChild = remove;
+    }
+    const mount = domain.mount(document.body), element = mount.createDiv(), sheet = mount.createStyle();
+    mount.appendChild(element);
+    expect(element.style.set("color", "red")).toBe(true);
+    if (failRemoval) {
+      win.customElements.define("dispose-domain-css", class extends win.HTMLElement {
+        disconnectedCallback() { domain.dispose(); }
+      });
+      const style = document.head.querySelector("style")!;
+      style.appendChild(document.createElement("dispose-domain-css"));
+      fails("DOM_OPERATION_FAILED", sheet.dispose);
+      fails("DOCUMENT_DISPOSED", mount.createDiv);
+      expect(style.parentNode).toBe(document.head);
+      sheet.dispose();
+      expect(style.parentNode).toBeNull();
+    } else {
+      domain.dispose();
+    }
+    frame.remove();
+    return { refs, mount, element, sheet };
+  }
+  const { refs, mount, element, sheet } = allocate();
+  // Bun retains the most recently created node:vm context, including Happy DOM iframe windows.
+  createContext({});
+  for (let i = 0; i < 30; i++) {
+    await Bun.sleep(0);
+    Bun.gc(true);
+    if (refs.every(ref => !ref.deref())) break;
+  }
+  expect(refs.map(ref => !!ref.deref())).toEqual([false, false]);
+  fails("DOCUMENT_DISPOSED", () => mount.createDiv());
+  fails("DOCUMENT_DISPOSED", () => element.style.get("color"));
+  fails("DOCUMENT_DISPOSED", () => sheet.getCSS());
+});
+
+test("host inspection during transient mount disconnection preserves the handle", () => {
+  const { domain, document, root } = fixture();
+  const r = root(), doc = domain.mount(r), element = doc.createDiv();
+  doc.appendChild(element);
+  const raw = getRealNode(domain, element);
+  r.remove();
+  expect(getRealNode(domain, element)).toBeUndefined();
+  document.body.appendChild(r);
+  expect(getRealNode(domain, element)).toBe(raw);
+  element.setId("live");
+  expect(doc.getElement("live")).toBe(element);
+});
+
+test("ID lookup returns null for a previously revoked match", () => {
+  const { domain, document, root } = fixture();
+  const r = root(), mount = domain.mount(r), div = mount.createDiv();
+  mount.appendChild(div);
+  const raw = getRealNode(domain, div) as Element;
+  r.remove();
+  fails("EXTERNAL_NODE", () => div.getId());
+  document.body.appendChild(r);
+  for (const id of ["revoked", "revoked id"]) {
+    raw.id = id;
+    expect(mount.getElement(id)).toBeNull();
+  }
+});
+
+test("document construction reads ownerDocument once and normalizes throwing root accessors", () => {
+  const { document, root } = fixture();
+  const r = root();
+  let reads = 0;
+  Object.defineProperty(r, "ownerDocument", {
+    get() {
+      if (++reads > 1) throw Error();
+      return document;
+    },
+  });
+  createSafeDocument(r).dispose();
+  expect(reads).toBe(1);
+  fails("INVALID_ROOT", () => createSafeDocument({ get ownerDocument() { throw Error(); } } as never));
+  for (const bad of [null, {}, { get defaultView() { throw Error(); } },
+    { defaultView: { get document() { throw Error(); } } }]) {
+    fails("INVALID_ROOT", () => createSafeDomain(bad as never));
+    fails("INVALID_ROOT", () => createSafeDocument({ ownerDocument: bad } as never));
+  }
+});
+
+test("document construction normalizes an inaccessible window URL constructor", () => {
+  const { win, document, root } = fixture(), element = root();
+  for (const descriptor of [{ get() { throw Error(); } }, { value: null }]) {
+    Object.defineProperty(win, "URL", { configurable: true, ...descriptor });
+    fails("INVALID_ROOT", () => createSafeDomain(document));
+    fails("INVALID_ROOT", () => createSafeDocument(element));
+  }
+});
+
+test("failed hardening disposes the private single-mount domain", () => {
+  const { root } = fixture();
+  const r = root();
+  let retained!: ReturnType<typeof createSafeDocument>;
+  fails("INVALID_HARDENER", () => createSafeDocument(r, {
+    harden(value) {
+      if (value && typeof value === "object") {
+        if ("nested" in value) Object.freeze(value.nested);
+        if ("createDiv" in value) {
+          retained = value as unknown as typeof retained;
+          throw Error();
+        }
+      }
+      return Object.freeze(value);
+    },
+  }));
+  expect(() => retained.createDiv()).toThrow(expect.objectContaining({ code: "DOCUMENT_DISPOSED", operation: "domain" }));
+  createSafeDocument(r).dispose();
+});
+
+test("failed native control initialization revokes pending registrations", () => {
+  const { document, win, root } = fixture();
+  const proto = win.HTMLButtonElement.prototype;
+  const type = Object.getOwnPropertyDescriptor(proto, "type")!;
+  const setAttribute = win.Element.prototype.setAttribute;
+  let failed: Node;
+  win.Element.prototype.setAttribute = function(key, value) {
+    if (key !== "autocomplete") return setAttribute.call(this, key, value);
+    failed = this as unknown as Node;
+    throw Error();
+  };
+  Object.defineProperty(proto, "type", { ...type, set() { failed = this; throw Error(); } });
+  try {
+    const domain = createSafeDomain(document), mount = domain.mount(root());
+    for (const create of [mount.createInput, mount.createTextarea, mount.createSelect, mount.createButton]) {
+      fails("DOM_OPERATION_FAILED", create);
+      expect(owners.get(domain)!.byReal.get(failed!)).toMatchObject({ state: "disposed", real: null, wrapper: null });
+    }
+  } finally {
+    win.Element.prototype.setAttribute = setAttribute;
+    Object.defineProperty(proto, "type", type);
+  }
+});
+
+test("stylesheet removal finishes when a disconnection callback disposes the domain", () => {
+  const { domain, root, document, win } = fixture({ allowStylesheet: true });
+  const sheet = domain.mount(root()).createStyle();
+  win.customElements.define("dispose-domain-css", class extends win.HTMLElement {
+    disconnectedCallback() { domain.dispose(); }
+  });
+  const style = document.head.querySelector("style")!;
+  style.appendChild(document.createElement("dispose-domain-css"));
+  sheet.dispose();
+  expect(style.parentNode).toBeNull();
+  fails("DOCUMENT_DISPOSED", () => sheet.getCSS());
+});
+
+test("event actions finish within a handler that disposes its own domain", () => {
+  const { domain, root, win } = fixture();
+  const button = domain.mount(root()).createButton(), raw = getRealNode(domain, button)!;
+  let event: SafeEvent | undefined;
+  button.onClick(e => {
+    domain.dispose();
+    expect(e.preventDefault()).toBe(true);
+    event = e;
+  });
+  const native = new win.Event("click", { cancelable: true });
+  raw.dispatchEvent(native as unknown as Event);
+  expect(native.defaultPrevented).toBe(true);
+  expect(event?.preventDefault()).toBe(false);
 });

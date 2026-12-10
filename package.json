@@ -15,6 +15,10 @@
       "types": "./dist/validators.d.ts",
       "import": "./dist/validators.js"
     },
+    "./policies": {
+      "types": "./dist/policies.d.ts",
+      "import": "./dist/policies.js"
+    },
     "./host": {
       "types": "./dist/host.d.ts",
       "import": "./dist/host.js"

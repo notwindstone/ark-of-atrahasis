@@ -51,11 +51,12 @@ export function textMethods(owner: Owner, e: NodeEntry) {
         const entry = owner.byReal.get(child);
         if (entry?.state !== "active" && !owner.internalText.has(child)) throw error("EXTERNAL_NODE", "setText");
         p.node("removeChild", real, child);
+        owner.assertActive();
         if (entry) owner.revokeSubtree(child);
         owner.authorized(e);
       }
       if (value) {
-        const text = p.call("Document", "createTextNode", owner.document, value);
+        const text = p.call("Document", "createTextNode", owner.document!, value);
         owner.internalText.add(text);
         p.node("appendChild", real, text);
       }
@@ -73,7 +74,7 @@ export function textMethods(owner: Owner, e: NodeEntry) {
   };
 }
 export function createTextNode(owner: Owner, value: string): SafeTextNode {
-  const real = owner.platform.call("Document", "createTextNode", owner.document, requireString(value, "createTextNode"));
+  const real = owner.platform.call("Document", "createTextNode", owner.document!, requireString(value, "createTextNode"));
   const wrapper = {};
   const e = owner.register(real, wrapper);
   return owner.completeNode(e, Object.assign(wrapper, lifecycle(owner, e), textMethods(owner, e)));

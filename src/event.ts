@@ -47,14 +47,33 @@ function scalars(p: Platform, raw: object, spec: Fields[], out: Record<string, u
     }
 }
 
-function snapshotTouchList(owner: Owner, list: any) {
+function* touchEntries(p: Platform, list: TouchList | Touch[]) {
+  if (Array.isArray(list)) {
+    for (let i = 0; i < list.length; i++) yield list[i];
+  } else if (p.hasTouchListItem) {
+    const length = p.event("TouchList", "length", list);
+    for (let i = 0; i < length; i++) yield p.call("TouchList", "item", list, i);
+  } else {
+    // Web IDL exposes own indexed entries even when the realm hides the interface.
+    const length = Object.getOwnPropertyDescriptor(list, "length")?.value;
+    const item = Object.getOwnPropertyDescriptor(list, "item")?.value;
+    if (length !== undefined && !Number.isSafeInteger(length)) return;
+    for (let i = 0; length === undefined || i < length; i++) {
+      let entry = Object.getOwnPropertyDescriptor(list, i)?.value;
+      if (!entry && length !== undefined && typeof item === "function") {
+        entry = Reflect.apply(item, list, [i]);
+      }
+      if (!entry) break;
+      yield entry;
+    }
+  }
+}
+
+function snapshotTouchList(owner: Owner, list: TouchList | Touch[] | undefined) {
   if (!list) return [];
   const p = owner.platform;
-  const array = Array.isArray(list);
-  const length = array ? list.length : p.event("TouchList", "length", list);
   const touches = [];
-  for (let i = 0; i < length; i++) {
-    const raw = array ? list[i] : p.call("TouchList", "item", list, i);
+  for (const raw of touchEntries(p, list)) {
     const touch = {
       target: owner.resolveEventTarget(p.event("Touch", "target", raw)) ?? {
         id: "",
@@ -84,7 +103,10 @@ function nativeEventCell(p: Platform | undefined, raw: Event | undefined) {
     },
   };
 }
-function dispatch(owner: Owner, raw: Event, type: string, kind: Kind, handler: EventHandler) {
+function dispatch(
+  owner: Owner, listener: NodeEntry, raw: Event, type: string, kind: Kind,
+  handler: EventHandler, isActive: () => boolean,
+) {
   const p = owner.platform;
   const cell = nativeEventCell(p, raw);
   try {
@@ -114,7 +136,10 @@ function dispatch(owner: Owner, raw: Event, type: string, kind: Kind, handler: E
     if (kind === "touch")
       for (const key of ["touches", "targetTouches", "changedTouches"])
         snapshot[key] = snapshotTouchList(owner, p.event("TouchEvent", key, raw));
-    handler(owner.complete(snapshot) as unknown as SafeEvent);
+    const event = owner.complete(snapshot) as unknown as SafeEvent;
+    if (!isActive() || !owner.canDispatch(listener)) return;
+    if (target && rawTarget !== current && !owner.canDispatch(owner.byReal.get(rawTarget)!)) return;
+    handler(event);
   } finally {
     cell.close();
   }
@@ -146,17 +171,19 @@ export function eventMethods(owner: Owner, e: NodeEntry) {
     // A Proxy trap in the options record can reenter the mount.
     if (options !== undefined) owner.authorized(e);
     let active = false;
+    const isActive = () => active;
     const listener = (raw: Event) => {
       if (!active || !owner.canDispatch(e)) return;
       for (const action of actions) owner.platform.call("Event", action, raw);
-      dispatch(owner, raw, type, event.kind, handler);
+      owner.withPlatform(() => dispatch(owner, e, raw, type, event.kind, handler, isActive));
     };
     const native = (op: string) => owner.platform.call("EventTarget", op, e.real!, type, listener);
     native("addEventListener");
     const cleanup = owner.track(e, () => {
+      active = false;
       native("removeEventListener");
     });
-    active = true;
+    active = e.listeners?.has(cleanup) === true;
     return cleanup;
   }
   return {

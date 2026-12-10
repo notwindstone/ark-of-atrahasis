@@ -11,12 +11,14 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
   const initialParent = resolveParent(owner, root);
   let parent: Node | null = null;
   let state: "pending" | "active" | "disposed" = "pending";
-  const { sheets } = mount;
   let disposing = false;
   function check() {
-    mount.check();
+    const root = mount.check();
     if (state !== "active") throw error("NODE_DISPOSED", "stylesheet");
-    if (!real || !parent || !p.node("isConnected", parent) || p.node("ownerDocument", real) !== owner.document || p.node("parentNode", real) !== parent)
+    if (
+      !real || !parent || resolveParent(owner, root) !== parent || !p.node("isConnected", parent) ||
+      p.node("ownerDocument", real) !== owner.document || p.node("parentNode", real) !== parent
+    )
       throw error("EXTERNAL_NODE", "stylesheet");
     return real;
   }
@@ -24,7 +26,10 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
     return state === "disposed";
   }
   function dispose() {
-    if (disposing || (state === "disposed" && !sheets.has(dispose))) return;
+    if (disposing || (state === "disposed" && !real)) return;
+    owner.withPlatform(remove);
+  }
+  function remove() {
     disposing = true;
     try {
       state = "disposed";
@@ -38,8 +43,8 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
         if (p.node("ownerDocument", real) === owner.document && p.node("parentNode", real) === parent)
           p.node("removeChild", parent, real);
       }
-      sheets.delete(dispose);
       real = parent = null;
+      mount.removeSheet(dispose);
     } finally {
       disposing = false;
     }
@@ -63,7 +68,7 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
     throw error("INVALID_ROOT", "stylesheet");
   parent = currentParent;
   real = owner.createInternalElement("style");
-  sheets.add(dispose);
+  mount.addSheet(dispose);
   try {
     p.node("appendChild", parent, real);
   } catch (err) {
@@ -77,7 +82,8 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
 
 function resolveParent(owner: Owner, root: Node): Node | null {
   const p = owner.platform;
-  return p.isShadowRoot(root)
-    ? root
-    : (p.call("Document", "head", owner.document) ?? p.call("Document", "documentElement", owner.document));
+  const tree = p.node("getRootNode", root);
+  return p.isShadowRoot(tree)
+    ? tree
+    : (p.call("Document", "head", owner.document!) ?? p.call("Document", "documentElement", owner.document!));
 }

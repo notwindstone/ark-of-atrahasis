@@ -17,18 +17,19 @@ export const pointerNumbers = "pointerId width height pressure tangentialPressur
 export const touchNumbers =
   "identifier screenX screenY clientX clientY pageX pageY radiusX radiusY rotationAngle force";
 const members = {
-  Node: "nodeType ownerDocument parentNode textContent firstChild nextSibling isConnected appendChild insertBefore removeChild replaceChild",
-  Document: "createElement createTextNode head documentElement getElementById",
+  Node: "nodeType ownerDocument parentNode getRootNode firstChild nextSibling isConnected appendChild insertBefore removeChild replaceChild",
+  Document: "createElement createTextNode head documentElement",
   CharacterData: "textContent",
-  Element: "tagName textContent id getAttribute setAttribute removeAttribute hasAttribute querySelector",
+  Element: "tagName textContent id getAttribute setAttribute removeAttribute querySelector",
   DocumentFragment: "querySelector",
   ShadowRoot: "host",
   HTMLElement: "style focus blur",
-  CSSStyleDeclaration: "getPropertyValue getPropertyPriority setProperty removeProperty",
+  CSSStyleDeclaration: "getPropertyValue setProperty removeProperty",
   EventTarget: "addEventListener removeEventListener",
   HTMLInputElement: "type value checked disabled readOnly required multiple",
   HTMLTextAreaElement: "value disabled readOnly required",
-  HTMLSelectElement: "value disabled multiple required",
+  HTMLSelectElement: "value selectedIndex options disabled multiple required",
+  HTMLOptionsCollection: "length item",
   HTMLOptionElement: "value selected disabled",
   HTMLButtonElement: "type value disabled",
   HTMLOutputElement: "value",
@@ -52,26 +53,33 @@ const members = {
 type Interface = keyof typeof members;
 type Operation = (receiver: object, ...args: unknown[]) => any;
 
-export function capturePlatform(doc: Document) {
-  const view = doc?.defaultView;
-  if (!view || view.document !== doc) throw error("INVALID_ROOT", "createSafeDomain");
+export function capturePlatform(doc: Document | null) {
   const calls = new Map<string, Operation>();
-  for (const [name, fields] of Object.entries(members)) {
-    const proto = Reflect.get(view, name)?.prototype;
-    for (const field of fields.split(" ")) {
-      let descriptor;
-      for (let obj = proto; obj && !descriptor; obj = Object.getPrototypeOf(obj))
-        descriptor = Object.getOwnPropertyDescriptor(obj, field);
-      if (!descriptor) continue;
-      for (const [suffix, fn] of [
-        ["", descriptor.get ?? descriptor.value],
-        ["=", descriptor.set],
-      ] as const) {
-        if (typeof fn !== "function") continue;
-        const key = name + "." + field + suffix;
-        calls.set(key, (receiver, ...args) => Reflect.apply(fn, receiver, args));
+  let URLImpl;
+  try {
+    const view = doc?.defaultView;
+    if (!view || view.document !== doc) throw 0;
+    URLImpl = view.URL;
+    new URLImpl("https://example.invalid");
+    for (const [name, fields] of Object.entries(members)) {
+      const proto = Reflect.get(view, name)?.prototype;
+      for (const field of fields.split(" ")) {
+        let descriptor;
+        for (let obj = proto; obj && !descriptor; obj = Object.getPrototypeOf(obj))
+          descriptor = Object.getOwnPropertyDescriptor(obj, field);
+        if (!descriptor) continue;
+        for (const [suffix, fn] of [
+          ["", descriptor.get ?? descriptor.value],
+          ["=", descriptor.set],
+        ] as const) {
+          if (typeof fn !== "function") continue;
+          const key = name + "." + field + suffix;
+          calls.set(key, (receiver, ...args) => Reflect.apply(fn, receiver, args));
+        }
       }
     }
+  } catch {
+    throw error("INVALID_ROOT", "createSafeDomain");
   }
   function call(iface: Interface, member: string, receiver: object, ...args: unknown[]) {
     const op = calls.get(iface + "." + member);
@@ -93,7 +101,13 @@ export function capturePlatform(doc: Document) {
   const isElement = (node: object) => typeof read("Element", "tagName", node) === "string";
   return {
     call,
-    URL: view.URL,
+    URL: URLImpl as typeof URL | null,
+    clear() {
+      calls.clear();
+      doc = null;
+      this.URL = null;
+    },
+    hasTouchListItem: calls.has("TouchList.item"),
     read,
     isElement,
     isShadowRoot: (node: object) => !!read("ShadowRoot", "host", node),
@@ -105,7 +119,7 @@ export function capturePlatform(doc: Document) {
         : "Node";
       return call(iface, field, node, ...args);
     },
-    create: (tag: string): HTMLElement => call("Document", "createElement", doc, tag),
+    create: (tag: string): HTMLElement => call("Document", "createElement", doc!, tag),
     event: (iface: Interface, field: string, receiver: object) => read(iface, field, receiver, true),
   };
 }

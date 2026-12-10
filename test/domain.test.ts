@@ -201,3 +201,36 @@ test("only host-created elements can be mount roots across domains", () => {
   fails("ROOT_ALREADY_CLAIMED", () => other.mount(document.head.querySelector("style")!));
   mount.dispose();
 });
+
+test("focus requires host opt-in and blur remains available", () => {
+  const { root, document } = fixture();
+  for (const allowFocus of [undefined, false, true]) {
+    const domain = createSafeDomain(document, { allowFocus, allowFormControls: false });
+    const mount = domain.mount(root()), div = mount.createDiv();
+    div.setTabIndex(0);
+    mount.appendChild(div);
+    const raw = getRealNode(domain, div) as HTMLElement;
+    if (allowFocus) div.focus();
+    else {
+      expect(() => div.focus()).toThrow(expect.objectContaining({ code: "POLICY_DENIED", operation: "focus" }));
+      expect(document.activeElement).not.toBe(raw);
+      raw.focus();
+    }
+    expect(document.activeElement).toBe(raw);
+    div.blur();
+    expect(document.activeElement).not.toBe(raw);
+    domain.dispose();
+    fails("DOCUMENT_DISPOSED", () => div.focus());
+  }
+  fails("INVALID_POLICY", () => createSafeDomain(document, { allowFocus: 1 as never }));
+});
+
+test.each([
+  ["URL", { value: () => {} }],
+  ["HTMLOptionsCollection", { get() { throw Error("unavailable interface"); } }],
+] as const)("both domain constructors reject an unusable window %s", (key, descriptor) => {
+  const { win, document, root } = fixture(), element = root();
+  Object.defineProperty(win, key, { configurable: true, ...descriptor });
+  fails("INVALID_ROOT", () => createSafeDomain(document));
+  fails("INVALID_ROOT", () => createSafeDocument(element));
+});
