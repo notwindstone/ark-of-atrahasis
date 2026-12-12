@@ -19,7 +19,7 @@ export function requireIntegerInRange(v: unknown, min: number, max: number, op =
   return n;
 }
 const words = (s: string) => Object.freeze(s.split(/\s+/));
-export const VOID_TAGS = Object.freeze(["input", "img", "br", "hr", "wbr", "col", "source", "track"] as const);
+export const VOID_TAGS = Object.freeze(["input", "img", "br", "hr", "wbr", "col", "source"] as const);
 export const FORM_CONTROL_TAGS = Object.freeze([
   "input", "textarea", "select", "option", "optgroup", "button", "fieldset", "legend", "label", "output",
 ] as const);
@@ -62,16 +62,9 @@ export const LIST_TYPES = Object.freeze(["ordered", "unordered", "description"] 
 const inputTypes = new Set<string>(ALLOWED_INPUT_TYPES);
 export const isInputTypeAllowed = (v: unknown): v is (typeof ALLOWED_INPUT_TYPES)[number] =>
   typeof v === "string" && inputTypes.has(v);
-export const isButtonTypeAllowed = (v: unknown) => v === "button";
+export const isButtonTypeAllowed = (v: unknown): v is (typeof ALLOWED_BUTTON_TYPES)[number] =>
+  typeof v === "string" && (ALLOWED_BUTTON_TYPES as readonly string[]).includes(v);
 export const isAttrKeySafe = (v: unknown) => typeof v === "string" && /^[a-z][a-z0-9-]*$/.test(v);
-export function isUrlSafe(v: unknown) {
-  if (typeof v !== "string") return false;
-  try {
-    return ["https:", "http:"].includes(new URL(v).protocol);
-  } catch {
-    return false;
-  }
-}
 const mimeToken = "[a-zA-Z0-9!#$%&'*+.^_`|~-]+";
 const quotedParameter = String.raw`"(?:[\t \x21\x23-\x5b\x5d-\x7e\x80-\xff]|\\[\t \x20-\x7e\x80-\xff])*"`;
 const mimePattern = new RegExp(
@@ -132,7 +125,6 @@ export const FACTORY_TAGS = Object.freeze({
   createVideo: "video",
   createAudio: "audio",
   createSource: "source",
-  createTrack: "track",
   createPicture: "picture",
   createCanvas: "canvas",
   createAnchor: "a",
@@ -221,7 +213,6 @@ function unsafeCSS(value: unknown, blockDeferred: boolean): boolean {
 export function scanCSSNetworkRisk(value: unknown): boolean {
   return unsafeCSS(value, false);
 }
-export const hasCssUrl = scanCSSNetworkRisk;
 export const SAFE_STYLE_PROPERTIES =
   words(`accent-color align-items align-self animation-delay animation-direction animation-duration
 animation-fill-mode animation-iteration-count animation-name animation-timing-function appearance

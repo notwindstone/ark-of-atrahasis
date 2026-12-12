@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Window } from "happy-dom";
 import { createSafeDomain, createStylePolicy, createURLPolicy } from "../src/index.ts";
 import { getRealNode } from "../src/host.ts";
 import { error } from "../src/errors.ts";
@@ -56,7 +57,7 @@ test("stylesheets require host opt-in, filter network syntax and follow the moun
       "-webkit-image-set(x)",
       "/*",
     ]) {
-      expect(v.hasCssUrl(css)).toBe(true);
+      expect(v.scanCSSNetworkRisk(css)).toBe(true);
       fails("URL_DENIED", () => sheet.setCSS(css));
       expect(sheet.getCSS()).toBe(safe);
     }
@@ -352,4 +353,33 @@ test("host policy replacement applies atomically to existing wrappers across mou
   });
   fails("DOCUMENT_DISPOSED", () => domain.setURLPolicy(closingPolicy));
   fails("DOCUMENT_DISPOSED", () => domain.setURLPolicy());
+});
+
+test.each(["native", "hidden"])("dialog open reflects presence with %s HTMLDialogElement", mode => {
+  const win = new Window();
+  const exposed = mode === "native";
+  if (!exposed) Object.defineProperty(win, "HTMLDialogElement", { value: undefined });
+  expect(typeof win.HTMLDialogElement).toBe(exposed ? "function" : "undefined");
+  const document = win.document as unknown as Document;
+  const domain = createSafeDomain(document);
+  const dialog = domain.mount(document.body).createDialog();
+  const raw = getRealNode(domain, dialog) as HTMLDialogElement;
+  for (const open of [true, false]) {
+    dialog.setOpen(open);
+    expect(raw.hasAttribute("open")).toBe(open);
+    if (exposed) expect(raw.open).toBe(open);
+  }
+  fails("INVALID_ARGUMENT", () => dialog.setOpen("false" as never));
+});
+
+test("track factories and URL grants are unavailable", () => {
+  const { domain, root } = fixture();
+  // @ts-expect-error Track is absent from both the type and the runtime facade.
+  expect(domain.mount(root()).createTrack).toBeUndefined();
+  expect(v.VOID_TAGS).not.toContain("track");
+  fails("INVALID_ARGUMENT", () => v.validateFactory("createTrack"));
+  fails("INVALID_POLICY", () => createURLPolicy({
+    // @ts-expect-error A removed sink must also be rejected in JavaScript.
+    sinks: { "track.src": { allowedOrigins: ["https://example.test"] } },
+  }));
 });

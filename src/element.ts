@@ -27,7 +27,6 @@ const interfaces = {
   audio: "HTMLMediaElement",
   canvas: "HTMLCanvasElement",
   details: "HTMLDetailsElement",
-  dialog: "HTMLDialogElement",
   progress: "HTMLProgressElement",
   meter: "HTMLMeterElement",
 } as const;
@@ -238,11 +237,6 @@ export function createElement(owner: Owner, tag: string): SafeElement {
         return requireString(v);
       });
       break;
-    case "track":
-      url("track.src");
-      attributes("kind srclang label");
-      attributes("default", requireBoolean);
-      break;
     case "th":
     case "td":
       attributes("colspan", (v) => requireIntegerInRange(v, 1, 1000));
@@ -254,8 +248,10 @@ export function createElement(owner: Owner, tag: string): SafeElement {
       properties("width height", nonnegative);
       break;
     case "details":
-    case "dialog":
       properties("open", requireBoolean);
+      break;
+    case "dialog":
+      attributes("open", requireBoolean);
       break;
     case "meter":
     case "progress":

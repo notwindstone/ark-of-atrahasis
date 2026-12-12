@@ -17,6 +17,29 @@ test("packed entry points expose distinct capabilities and share domain identity
   ]);
   expect(Object.keys(host)).toEqual(["getRealNode"]);
   const validators = await import(name + "/validators");
+  expect(Object.keys(validators).sort()).toEqual([
+    "ALLOWED_BUTTON_TYPES",
+    "ALLOWED_INPUT_TYPES",
+    "FACTORY_TAGS",
+    "FORMATTING_TAGS",
+    "FORM_CONTROL_TAGS",
+    "LIST_TYPES",
+    "PUBLIC_EVENT_CATALOG",
+    "SAFE_STYLE_PROPERTIES",
+    "VOID_TAGS",
+    "canonicalizeStyleProperty",
+    "isAttrKeySafe",
+    "isButtonTypeAllowed",
+    "isInputTypeAllowed",
+    "isValidMimeType",
+    "requireBoolean",
+    "requireFiniteNumber",
+    "requireIntegerInRange",
+    "requireString",
+    "scanCSSNetworkRisk",
+    "validStyle",
+    "validateFactory",
+  ]);
   expect(typeof globalThis.document).toBe("undefined");
   const policies = await import(name + "/policies");
   expect(Object.keys(policies).sort()).toEqual(["createStylePolicy", "createURLPolicy"]);

@@ -1,6 +1,7 @@
 import { error } from "./errors.ts";
 import { capturePlatform, descendants, controlInterfaces, type TargetKind } from "./platform.ts";
-import { createStylePolicy, createURLPolicy } from "./policies.ts";
+import { compileURLPolicy } from "./url-policy.ts";
+import { createStylePolicy } from "./policies.ts";
 import { checkKeys, readOwnDataProperty } from "./policy-record.ts";
 import type { Hardener, SafeDomainOptions, SafeDomain, SafeEventTargetSnapshot } from "./types.ts";
 
@@ -65,7 +66,7 @@ function liveEntries() {
 
 export class Owner {
   readonly platform;
-  urls: ReturnType<typeof createURLPolicy> | null;
+  urls: ReturnType<typeof compileURLPolicy> | null;
   readonly styles;
   readonly allowFocus;
   readonly allowStylesheet;
@@ -127,7 +128,7 @@ export class Owner {
     this.allowFocus = flag("allowFocus", false);
     this.allowFormControls = flag("allowFormControls", true);
     this.allowStylesheet = flag("allowStylesheet", false);
-    this.urls = createURLPolicy(option("urlPolicy") as SafeDomainOptions["urlPolicy"], this.platform.URL!);
+    this.urls = compileURLPolicy(option("urlPolicy") as SafeDomainOptions["urlPolicy"], this.platform.URL!);
     this.styles = createStylePolicy(option("stylePolicy") as SafeDomainOptions["stylePolicy"]);
   }
   complete<T>(value: T): T {
@@ -141,7 +142,7 @@ export class Owner {
   }
   setURLPolicy(policy?: SafeDomainOptions["urlPolicy"]) {
     this.assertActive();
-    const urls = createURLPolicy(policy, this.platform.URL!);
+    const urls = compileURLPolicy(policy, this.platform.URL!);
     // Reading a policy proxy can reenter the domain.
     this.assertActive();
     this.urls = urls;

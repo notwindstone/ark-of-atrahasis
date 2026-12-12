@@ -36,7 +36,6 @@ const members = {
   HTMLCanvasElement: "width height",
   HTMLMediaElement: "muted",
   HTMLDetailsElement: "open",
-  HTMLDialogElement: "open",
   HTMLProgressElement: "value max",
   HTMLMeterElement: "value min max low high optimum",
   Event:
