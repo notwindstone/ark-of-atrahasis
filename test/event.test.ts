@@ -1,4 +1,4 @@
-import { owners } from "../src/owner.ts";
+import { owners } from "../src/registry.ts";
 import { expect, test } from "bun:test";
 import { fixture, fails } from "./helpers.ts";
 import { getRealNode } from "../src/host.ts";

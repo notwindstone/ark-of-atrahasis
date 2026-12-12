@@ -3,7 +3,7 @@ import { createContext } from "node:vm";
 import { createSafeDocument, createSafeDomain, type SafeEvent } from "../src/index.ts";
 import { getRealNode } from "../src/host.ts";
 import { scanCSSNetworkRisk } from "../src/validators.ts";
-import { owners } from "../src/owner.ts";
+import { owners } from "../src/registry.ts";
 import { fails, fixture } from "./helpers.ts";
 
 for (const placement of ["disconnected", "adopted", "adopted-detached", "nested", "shadow"]) {

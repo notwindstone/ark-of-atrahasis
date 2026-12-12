@@ -3,7 +3,7 @@ import { capturePlatform, descendants, controlInterfaces, type TargetKind } from
 import { compileURLPolicy } from "./url-policy.ts";
 import { createStylePolicy } from "./policies.ts";
 import { checkKeys, readOwnDataProperty } from "./policy-record.ts";
-import type { Hardener, SafeDomainOptions, SafeDomain, SafeEventTargetSnapshot } from "./types.ts";
+import type { Hardener, SafeDomainOptions, SafeEventTargetSnapshot } from "./types.ts";
 
 const claimedRoots = new WeakSet<Node>();
 const ownedNodes = new WeakSet<Node>();
@@ -465,5 +465,3 @@ export class Owner {
     this.platform.clear();
   }
 }
-
-export const owners = new WeakMap<SafeDomain, Owner>();

@@ -81,3 +81,16 @@ test("built JavaScript contains no private field syntax", () => {
   expect(bundles.length).toBeGreaterThan(0);
   for (const file of bundles) expect(readFileSync("dist/" + file, "utf8")).not.toMatch(/#[a-zA-Z]/);
 });
+
+test("host bundle depends only on the shared registry", () => {
+  const seen = new Set<string>();
+  function visit(file: string) {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = readFileSync("dist/" + file, "utf8");
+    expect(source).not.toMatch(/\bOwner\b|SAFE_STYLE_PROPERTIES|__publicField/);
+    for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles)
+      visit(basename(fileName));
+  }
+  visit("host.js");
+});

@@ -1,5 +1,6 @@
 import { descendants } from "./platform.ts";
-import { Owner, owners } from "./owner.ts";
+import { Owner } from "./owner.ts";
+import { owners } from "./registry.ts";
 import { createElement } from "./element.ts";
 import { createTextNode, treeOperations } from "./text.ts";
 import { createSafeStyleSheet } from "./stylesheet.ts";
