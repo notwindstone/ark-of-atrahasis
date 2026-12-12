@@ -27,3 +27,10 @@ export function readOwnDataProperty(record: object, key: PropertyKey, op: string
     invalid(op);
   }
 }
+
+export function* items(input: unknown, op: string) {
+  if (!Array.isArray(input)) invalid(op);
+  const length = readOwnDataProperty(input, "length", op);
+  if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0) invalid(op);
+  for (let i = 0; i < length; i++) yield readOwnDataProperty(input, i, op);
+}

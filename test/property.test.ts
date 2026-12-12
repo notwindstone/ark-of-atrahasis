@@ -99,3 +99,89 @@ test("seeded mount lifecycles follow node placement and stylesheet ownership", (
     for (const m of mounts) m.host.remove();
   }
 });
+
+// Independent reference: materialize both complete spellings before matching either one.
+const networkSyntax = /@import(?![a-z0-9_\x80-\uffff-])|(?:^|<!--|[^a-z0-9_\x80-\uffff-])(?:url|(?:-webkit-)?image-set|image|src)[ \t\n\r\f]*\(/i;
+const deferredSyntax = /(?:^|<!--|[^a-z0-9_\x80-\uffff-])(?:var|env|attr)[ \t\n\r\f]*\(/i;
+function referenceRisk(value: string, blockDeferred: boolean): boolean {
+  const unsafe = (stream: string) => networkSyntax.test(stream) || (blockDeferred && deferredSyntax.test(stream));
+  if (!/["'\\]|\/\*/.test(value)) return unsafe(value);
+  const escape = /\\(?:(\r\n|[\n\r\f])|([\da-f]{1,6})(?:\r\n|[ \t\n\r\f])?|([\s\S])|$)/iy;
+  // Check token boundaries at comments/continuations and the conservative joined spelling.
+  const segments: string[] = [];
+  let stream = "",
+    quote = "";
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i]!;
+    if (c === "\\") {
+      escape.lastIndex = i;
+      const [, continuation, hex, literal] = escape.exec(value)!;
+      i = escape.lastIndex - 1;
+      if (quote) continue;
+      if (continuation) {
+        segments.push(stream);
+        stream = "";
+        continue;
+      }
+      let decoded = literal ?? "\ufffd";
+      if (hex) {
+        const code = parseInt(hex, 16);
+        decoded = String.fromCodePoint(!code || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? 0xfffd : code);
+      }
+      // Escaped punctuation belongs to the identifier, even when it spells a delimiter.
+      stream += /[a-z0-9_\x80-\uffff-]/i.test(decoded) ? decoded : "_";
+    } else if (quote) {
+      if (c === quote || c === "\n" || c === "\r" || c === "\f") quote = "";
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      stream += '""';
+    } else if (c === "/" && value[i + 1] === "*") {
+      const end = value.indexOf("*/", i + 2);
+      if (end === -1) return true;
+      segments.push(stream);
+      stream = "";
+      i = end + 1;
+    } else stream += c;
+  }
+  if (!segments.length) return unsafe(stream);
+  segments.push(stream);
+  return unsafe(segments.join(" ")) || unsafe(segments.join(""));
+}
+
+test("CSS scanning agrees with both complete reference streams", () => {
+  function check(css: string) {
+    expect(scanCSSNetworkRisk(css), JSON.stringify(css)).toBe(referenceRisk(css, false));
+    expect(validStyle("cursor", css), JSON.stringify(css)).toBe(!!css.trim() && !referenceRisk(css, true));
+  }
+  for (const css of [
+    "prefix/**/u/**/rl(", "prefix/**/url(", "u/**/rl(", "prefix\\\nu/**/rl(",
+    "/**/@import", "@im/**/port", "@import/**/ant", "@i\\\r\nmport", "@\\69\r\nmport",
+    "<!/**/--url(", "<!\\2d -image(", "<!-webkit-image-set(/**/", "<!---webkit-image-set(/**/",
+    "url\\(", "url\\28 ", "url\\", "url/**/ \r\n\t\f(", "'\\\r\nurl('", "'\\a url('",
+    "/*", "/**/ /*", "/*/*/url(", "u'ignored'rl(", "'x\r\nURL(", "url\\0 (",
+    "\\000075\\000072\\00006c(", "\\75\r\nrl(", "\\110000url(", "\\D800url(", "\\10ffffurl(",
+    "a/**/v/**/ar(", "a/**/var(", "e\\\rnv(", "at/**/tr(", "x/**/<!--env(", "@image(/**/",
+  ]) check(css);
+  const names = ["url", "src", "image", "image-set", "-webkit-image-set", "@import", "var", "env", "attr"];
+  const gaps = ["", "/**/", "\\\n", "\\\r\n", "\\\f"];
+  for (const name of names) {
+    for (let i = 0; i <= name.length; i++) {
+      for (const prefix of ["", "prefix/**/", "<!--", "é", "@", "'x'"]) {
+        for (const gap of gaps) check(prefix + name.slice(0, i) + gap + name.slice(i) + " (");
+      }
+    }
+  }
+  const next = seeded(0x435353);
+  const parts = [
+    ...names, ...gaps, "(", " (", "/**/(", ")", "u", "rl(", "im", "port", "ge", "-set(",
+    "@", "<", "!", "-", "--", "<!--", "'", '"', "\\'", '\\"', "/*", "*/", "a", "1", "_", "界",
+    "\\", "\\(", "\\@", "\\2d ", "\\69", "\\72 ", "\\0", "\\000075", "\\000000", "\\a\r\n",
+    " ", "\r", "\n", "\r\n", "\t", "\f", "\0", "\ud800", "😀",
+  ];
+  for (let i = 0; i < 10000; i++) {
+    let css = "";
+    const count = 1 + next(24);
+    for (let j = 0; j < count; j++) css += parts[next(parts.length)];
+    check(css);
+  }
+});
