@@ -446,10 +446,11 @@ test("touch snapshots support indexed and item-based lists when the realm hides 
 test("scalar projection uses own data only for missing getters", () => {
   const { win, document, root } = fixture();
   const raw = new win.Event("input");
+  let getterCalled = false;
   Object.defineProperties(raw, {
     inputType: { value: "insertText" },
     data: { value: "ignored" },
-    isComposing: { get() { throw Error("own accessor"); } },
+    isComposing: { get() { getterCalled = true; throw Error("own accessor"); } },
   });
   const proto = win.InputEvent.prototype;
   const previous = Object.getOwnPropertyDescriptor(proto, "data");
@@ -465,6 +466,7 @@ test("scalar projection uses own data only for missing getters", () => {
   let snapshot: unknown;
   input.onInput(event => { snapshot = event; });
   getRealNode(domain, input)!.dispatchEvent(raw as unknown as Event);
+  expect(getterCalled).toBe(false);
   expect(snapshot).toMatchObject({ inputType: "insertText", data: null, isComposing: false });
 });
 
