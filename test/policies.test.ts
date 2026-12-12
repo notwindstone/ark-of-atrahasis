@@ -409,3 +409,23 @@ test("whole-origin grants override path scopes while denials stay fresh and froz
   expect(Object.isFrozen(result)).toBe(true);
   expect(result).not.toBe(deny());
 });
+
+test("style policy and inline operations share canonical validation", () => {
+  const stylePolicy = { allowedProperties: ["fontFamily"] };
+  const compiled = createStylePolicy(stylePolicy);
+  const { domain, root } = fixture({ stylePolicy });
+  const style = domain.mount(root()).createDiv().style;
+  expect(style.set("font-family", "serif")).toBe(true);
+  for (const key of [null, {}, false, new String("fontFamily"), "FontFamily", "font_family", "fontFamily "]) {
+    expect(v.canonicalizeStyleProperty(key)).toBeUndefined();
+    expect(v.validStyle(key, "serif")).toBe(false);
+    expect(compiled.allows(key)).toBe(false);
+    expect(style.get(key as string)).toBeUndefined();
+    expect(style.set(key as string, "sans-serif")).toBe(false);
+    expect(style.remove(key as string)).toBe(false);
+  }
+  expect(style.set("color", "red")).toBe(false);
+  expect(style.get("fontFamily")).toBe("serif");
+  expect(style.remove("fontFamily")).toBe(true);
+  expect(style.get("font-family")).toBe("");
+});

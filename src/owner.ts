@@ -1,7 +1,7 @@
 import { error } from "./errors.ts";
 import { capturePlatform, descendants, type TargetKind } from "./platform.ts";
 import { compileURLPolicy } from "./url-policy.ts";
-import { createStylePolicy } from "./policies.ts";
+import { compileStylePolicy } from "./style-policy.ts";
 import { checkKeys, readOwnDataProperty } from "./policy-record.ts";
 import type { Hardener, SafeDomainOptions, SafeEventTargetSnapshot } from "./types.ts";
 
@@ -129,7 +129,7 @@ export class Owner {
     this.allowFormControls = flag("allowFormControls", true);
     this.allowStylesheet = flag("allowStylesheet", false);
     this.urls = compileURLPolicy(option("urlPolicy") as SafeDomainOptions["urlPolicy"], this.platform.URL!);
-    this.styles = createStylePolicy(option("stylePolicy") as SafeDomainOptions["stylePolicy"]);
+    this.styles = compileStylePolicy(option("stylePolicy") as SafeDomainOptions["stylePolicy"]);
   }
   complete<T>(value: T): T {
     const harden = this.harden;

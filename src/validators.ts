@@ -18,7 +18,6 @@ export function requireIntegerInRange(v: unknown, min: number, max: number, op =
     throw error("INVALID_ARGUMENT", op);
   return n;
 }
-const words = (s: string) => Object.freeze(s.split(/\s+/));
 export const VOID_TAGS = Object.freeze(["input", "img", "br", "hr", "wbr", "col", "source"] as const);
 export const FORM_CONTROL_TAGS = Object.freeze([
   "input", "textarea", "select", "option", "optgroup", "button", "fieldset", "legend", "label", "output",
@@ -163,92 +162,9 @@ export function validateFactory(name: string, value?: unknown) {
       if (typeof name !== "string" || !hasOwn(FACTORY_TAGS, name)) throw error("INVALID_ARGUMENT", "factory");
   }
 }
-const networkSyntax = /@import(?![a-z0-9_\x80-\uffff-])|(?:^|<!--|[^a-z0-9_\x80-\uffff-])(?:url|(?:-webkit-)?image-set|image|src)[ \t\n\r\f]*\(/i;
-const deferredSyntax = /(?:^|<!--|[^a-z0-9_\x80-\uffff-])(?:var|env|attr)[ \t\n\r\f]*\(/i;
-function unsafeCSS(value: unknown, blockDeferred: boolean): boolean {
-  const unsafe = (stream: string) => networkSyntax.test(stream) || (blockDeferred && deferredSyntax.test(stream));
-  if (typeof value !== "string") return true;
-  if (!/["'\\]|\/\*/.test(value)) return unsafe(value);
-  const escape = /\\(?:(\r\n|[\n\r\f])|([\da-f]{1,6})(?:\r\n|[ \t\n\r\f])?|([\s\S])|$)/iy;
-  // Check token boundaries at comments/continuations and the conservative joined spelling.
-  const segments: string[] = [];
-  let stream = "",
-    quote = "";
-  for (let i = 0; i < value.length; i++) {
-    const c = value[i]!;
-    if (c === "\\") {
-      escape.lastIndex = i;
-      const [, continuation, hex, literal] = escape.exec(value)!;
-      i = escape.lastIndex - 1;
-      if (quote) continue;
-      if (continuation) {
-        segments.push(stream);
-        stream = "";
-        continue;
-      }
-      let decoded = literal ?? "\ufffd";
-      if (hex) {
-        const code = parseInt(hex, 16);
-        decoded = String.fromCodePoint(!code || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? 0xfffd : code);
-      }
-      // Escaped punctuation belongs to the identifier, even when it spells a delimiter.
-      stream += /[a-z0-9_\x80-\uffff-]/i.test(decoded) ? decoded : "_";
-    } else if (quote) {
-      if (c === quote || c === "\n" || c === "\r" || c === "\f") quote = "";
-    } else if (c === "'" || c === '"') {
-      quote = c;
-      stream += '""';
-    } else if (c === "/" && value[i + 1] === "*") {
-      const end = value.indexOf("*/", i + 2);
-      if (end === -1) return true;
-      segments.push(stream);
-      stream = "";
-      i = end + 1;
-    } else stream += c;
-  }
-  if (!segments.length) return unsafe(stream);
-  segments.push(stream);
-  return unsafe(segments.join(" ")) || unsafe(segments.join(""));
-}
-export function scanCSSNetworkRisk(value: unknown): boolean {
-  return unsafeCSS(value, false);
-}
-export const SAFE_STYLE_PROPERTIES =
-  words(`accent-color align-items align-self animation-delay animation-direction animation-duration
-animation-fill-mode animation-iteration-count animation-name animation-timing-function appearance
-aspect-ratio background-color block-size border-bottom-color border-bottom-left-radius
-border-bottom-right-radius border-bottom-style border-bottom-width border-block-end-color
-border-block-end-style border-block-end-width border-block-start-color border-block-start-style
-border-block-start-width border-color border-end-end-radius border-end-start-radius
-border-inline-end-color border-inline-end-style border-inline-end-width border-inline-start-color
-border-inline-start-style border-inline-start-width border-left-color border-left-style border-left-width
-border-radius border-right-color border-right-style border-right-width border-style
-border-start-end-radius border-start-start-radius border-top-color border-top-left-radius
-border-top-right-radius border-top-style border-top-width border-width bottom box-shadow caret-color
-clip-path column-count column-gap color contain container-type cursor display flex-basis flex-direction
-flex-grow flex-shrink flex-wrap font-family font-size font-style font-variant font-weight gap grid-column
-grid-row grid-template-columns grid-template-rows height hyphens inline-size inset-block-end
-inset-block-start inset-inline-end inset-inline-start isolation justify-content justify-self left
-letter-spacing line-height margin-bottom margin-block-end margin-block-start margin-inline-end
-margin-inline-start margin-left margin-right margin-top max-height max-block-size max-inline-size
-max-width min-height min-block-size min-inline-size min-width mix-blend-mode object-fit object-position
-opacity order outline-color outline-offset outline-style outline-width overflow overflow-wrap overflow-x
-overflow-y padding-bottom padding-block-end padding-block-start padding-inline-end padding-inline-start
-padding-left padding-right padding-top pointer-events position resize right row-gap scroll-behavior
-scroll-margin-bottom scroll-margin-top scroll-padding-bottom scroll-padding-top text-align text-decoration
-text-indent text-overflow text-transform top touch-action transform transition user-select vertical-align
-visibility white-space width will-change word-break word-spacing z-index`);
-const propertySet = new Set(SAFE_STYLE_PROPERTIES);
-export function canonicalizeStyleProperty(v: unknown): string | undefined {
-  if (typeof v !== "string" || !/^[a-z][a-zA-Z0-9-]*$/.test(v)) return undefined;
-  const name = v.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
-  return propertySet.has(name) ? name : undefined;
-}
-export function validStyle(prop: unknown, value: unknown): boolean {
-  const name = canonicalizeStyleProperty(prop);
-  return !!name && typeof value === "string" && !!value.trim() &&
-    !unsafeCSS(value, name === "cursor" || name === "clip-path");
-}
+export { SAFE_STYLE_PROPERTIES, canonicalizeStyleProperty } from "./style-property.ts";
+export { scanCSSNetworkRisk, validStyle } from "./css.ts";
+
 function eventMetadata<T extends string, K extends string>(type: T, kind: K) {
   return Object.freeze({ type, kind });
 }

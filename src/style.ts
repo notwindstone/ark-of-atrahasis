@@ -1,24 +1,20 @@
 import type { Owner, NodeEntry } from "./owner.ts";
 import type { SafeStyle } from "./types.ts";
-import { canonicalizeStyleProperty, validStyle } from "./validators.ts";
+import { validStyleValue } from "./css.ts";
 
 export function style(owner: Owner, entry: NodeEntry): SafeStyle {
   const p = owner.platform;
   const declaration = () => p.style(owner.authorized(entry));
-  function property(key: unknown) {
-    const name = canonicalizeStyleProperty(key);
-    return owner.styles.allows(name) ? name : undefined;
-  }
   return {
     get(key) {
       const real = declaration();
-      const name = property(key);
+      const name = owner.styles.resolve(key);
       return name ? p.getPropertyValue(real, name) : undefined;
     },
     set(key, value) {
       const real = declaration();
-      const name = property(key);
-      if (!name || !validStyle(name, value)) return false;
+      const name = owner.styles.resolve(key);
+      if (!name || !validStyleValue(name, value)) return false;
       const scratch = owner.scratch();
       p.setProperty(scratch, name, value);
       let expected;
@@ -33,7 +29,7 @@ export function style(owner: Owner, entry: NodeEntry): SafeStyle {
     },
     remove(key) {
       const real = declaration();
-      const name = property(key);
+      const name = owner.styles.resolve(key);
       if (!name) return false;
       p.removeProperty(real, name);
       return true;
