@@ -459,14 +459,10 @@ test.each([1, 50, 120])("release scans a host prefix at most twice for %i owned 
   const r = root(), mount = domain.mount(r);
   for (let i = 0; i < 50; i++) r.appendChild(document.createElement("i"));
   for (let i = 0; i < count; i++) mount.appendChild(mount.createDiv());
-  const p = owners.get(domain)!.platform, node = p.node;
-  let reads = 0;
-  spyOn(p, "node").mockImplementation((op, ...args) => {
-    if (op === "nextSibling") reads++;
-    return node(op, ...args);
-  });
+  const reads = spyOn(owners.get(domain)!.platform, "nextSibling");
   mount.dispose();
-  expect(reads).toBeLessThanOrEqual(2 * 50 + count);
+  expect(reads).toHaveBeenCalled();
+  expect(reads.mock.calls.length).toBeLessThanOrEqual(2 * 50 + count);
   expect(r.children.length).toBe(50);
   expect(r.querySelector("div")).toBeNull();
 });
@@ -1000,4 +996,28 @@ test("event actions finish within a handler that disposes its own domain", () =>
   raw.dispatchEvent(native as unknown as Event);
   expect(native.defaultPrevented).toBe(true);
   expect(event?.preventDefault()).toBe(false);
+});
+
+test("text operations preserve the captured interface in failures", () => {
+  const { win, document, root } = fixture();
+  const proto = win.CharacterData.prototype;
+  const original = Object.getOwnPropertyDescriptor(proto, "textContent")!;
+  Object.defineProperty(proto, "textContent", {
+    configurable: true,
+    get() { throw Error(); },
+    set() { throw Error(); },
+  });
+  let domain;
+  try {
+    domain = createSafeDomain(document);
+  } finally {
+    Object.defineProperty(proto, "textContent", original);
+  }
+  const mount = domain.mount(root()), text = mount.createTextNode("x"), div = mount.createDiv();
+  div.appendChild(text);
+  for (const get of [text.getText, div.getText])
+    expect(get).toThrow(expect.objectContaining({ code: "DOM_OPERATION_FAILED", operation: "CharacterData.textContent" }));
+  expect(() => text.setText("y")).toThrow(expect.objectContaining({
+    code: "DOM_OPERATION_FAILED", operation: "CharacterData.textContent=",
+  }));
 });

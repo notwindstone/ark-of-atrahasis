@@ -59,13 +59,13 @@ function mount(owner: Owner, root: Element | ShadowRoot, single = false): SafeDo
       requireString(id);
       if (!id) return null;
       const p = owner.platform;
-      const iface = p.isShadowRoot(root) ? "DocumentFragment" : "Element";
+      const query = p.isShadowRoot(root) ? p.queryFragment : p.queryElement;
       const simple = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(id);
-      let el = simple ? p.call(iface, "querySelector", root, "#" + id) : null;
-      if (!simple || (el && p.call("Element", "id", el) !== id)) {
+      let el = simple ? query(root, "#" + id) : null;
+      if (!simple || (el && p.id(el) !== id)) {
         el = null;
         for (const candidate of descendants(p, root)) {
-          if (p.isElement(candidate) && p.call("Element", "id", candidate) === id) {
+          if (p.isElement(candidate) && p.id(candidate) === id) {
             el = candidate;
             break;
           }
