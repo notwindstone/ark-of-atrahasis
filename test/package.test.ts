@@ -76,10 +76,16 @@ test("source dependency graph is acyclic, including type imports and re-exports"
   expect(done.size).toBe(files.length);
 });
 
-test("built JavaScript contains no private field syntax", () => {
+test("built JavaScript contains no private field syntax or class field helpers", () => {
   const bundles = readdirSync("dist").filter(file => file.endsWith(".js"));
   expect(bundles.length).toBeGreaterThan(0);
-  for (const file of bundles) expect(readFileSync("dist/" + file, "utf8")).not.toMatch(/#[a-zA-Z]/);
+  function check(node: ts.Node) {
+    if (ts.isPrivateIdentifier(node) || (ts.isIdentifier(node) && node.text === "__publicField"))
+      throw Error(`Unexpected ${node.text} in ${node.getSourceFile().fileName}`);
+    ts.forEachChild(node, check);
+  }
+  for (const file of bundles)
+    check(ts.createSourceFile(file, readFileSync("dist/" + file, "utf8"), ts.ScriptTarget.Latest, true));
 });
 
 test("host bundle depends only on the shared registry", () => {

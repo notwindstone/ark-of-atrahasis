@@ -227,10 +227,11 @@ test("retained revoked handles release native nodes and closed events release th
     const { domain, root, win } = fixture();
     const button = domain.mount(root()).createButton();
     button.onClick((e) => retained.push(e));
-    getRealNode(domain, button)!.dispatchEvent(new win.Event("click") as unknown as Event);
-    return new WeakRef(owners.get(domain)!.platform);
+    const native = new win.Event("click");
+    getRealNode(domain, button)!.dispatchEvent(native as unknown as Event);
+    return [new WeakRef(owners.get(domain)!.platform), new WeakRef(native)];
   }
-  const refs: WeakRef<object>[] = [...allocate(), snapshot()];
+  const refs: WeakRef<object>[] = [...allocate(), ...snapshot()];
   for (let i = 0; i < 30; i++) {
     await Bun.sleep(0);
     Bun.gc(true);
@@ -1015,8 +1016,8 @@ test("text operations preserve the captured interface in failures", () => {
   }
   const mount = domain.mount(root()), text = mount.createTextNode("x"), div = mount.createDiv();
   div.appendChild(text);
-  for (const get of [text.getText, div.getText])
-    expect(get).toThrow(expect.objectContaining({ code: "DOM_OPERATION_FAILED", operation: "CharacterData.textContent" }));
+  for (const node of [text, div])
+    expect(() => node.getText()).toThrow(expect.objectContaining({ code: "DOM_OPERATION_FAILED", operation: "CharacterData.textContent" }));
   expect(() => text.setText("y")).toThrow(expect.objectContaining({
     code: "DOM_OPERATION_FAILED", operation: "CharacterData.textContent=",
   }));

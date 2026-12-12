@@ -368,7 +368,7 @@ test.each(["domain", "button", "bubbling target"] as const)("snapshot hardener c
   const doc = domain.mount(root()), button = doc.createButton(), parent = doc.createDiv();
   doc.appendChild(parent);
   parent.appendChild(button);
-  dispose = mode === "domain" ? domain.dispose : button.dispose;
+  dispose = mode === "domain" ? domain.dispose : () => button.dispose();
   let calls = 0;
   const listener = mode === "bubbling target" ? parent : button;
   listener.onClick(() => calls++);
@@ -478,4 +478,82 @@ test("pointer projection includes inherited mouse fields and modifiers", () => {
   const fields = { pointerId: 7, pointerType: "pen", clientX: 123, ctrlKey: true };
   getRealNode(domain, pad)!.dispatchEvent(new win.PointerEvent("pointermove", fields) as unknown as Event);
   expect(snapshot).toMatchObject({ ...fields, kind: "pointer", altKey: false });
+});
+
+test("event actions are inactive during hardening and after each nested delivery", () => {
+  const before: boolean[] = [], during: boolean[] = [];
+  const { domain, root, win } = fixture({
+    harden(value) {
+      if (value && typeof value === "object") {
+        if ("nested" in value) Object.freeze(value.nested);
+        if ("kind" in value) {
+          const e = value as unknown as SafeEvent;
+          before.push(e.preventDefault(), e.stopPropagation(), e.stopImmediatePropagation());
+        }
+      }
+      return Object.freeze(value);
+    },
+  });
+  const pad = domain.mount(root()).createDiv(), raw = getRealNode(domain, pad)!;
+  const first = new win.Event("click", { cancelable: true });
+  const second = new win.Event("click", { cancelable: true });
+  let outer!: SafeEvent, inner!: SafeEvent;
+  pad.onClick(event => {
+    if (!outer) {
+      outer = event;
+      raw.dispatchEvent(second as unknown as Event);
+      during.push(inner.preventDefault(), outer.stopPropagation());
+    } else {
+      inner = event;
+      during.push(outer.preventDefault(), event.stopImmediatePropagation());
+    }
+  });
+  raw.dispatchEvent(first as unknown as Event);
+  expect(before).toEqual(Array(6).fill(false));
+  expect(during).toEqual([true, true, false, true]);
+  expect(first.defaultPrevented).toBe(true);
+  expect(second.defaultPrevented).toBe(false);
+  expect(Object.getPrototypeOf(outer)).toBe(Object.getPrototypeOf(inner));
+  for (const e of [outer, inner]) {
+    expect(Object.isFrozen(Object.getPrototypeOf(e))).toBe(true);
+    expect(Object.hasOwn(e, "type")).toBe(true);
+    expect(Object.values(e).some(v => typeof v === "function")).toBe(false);
+    expect([e.preventDefault(), e.stopPropagation(), e.stopImmediatePropagation()]).toEqual([false, false, false]);
+  }
+});
+
+test("event actions require a genuine snapshot of the same kind and domain", () => {
+  const { domain, document, root, win } = fixture();
+  const foreign = createSafeDomain(document);
+  const a = domain.mount(root()).createDiv(), b = foreign.mount(root()).createDiv();
+  let mouse!: SafeEvent, pointer!: SafeEvent, other!: SafeEvent;
+  a.onClick(e => { mouse = e; });
+  a.onPointerMove(e => { pointer = e; });
+  b.onClick(e => { other = e; });
+  const raw = getRealNode(domain, a)!;
+  raw.dispatchEvent(new win.Event("click") as unknown as Event);
+  raw.dispatchEvent(new win.PointerEvent("pointermove") as unknown as Event);
+  getRealNode(foreign, b)!.dispatchEvent(new win.Event("click") as unknown as Event);
+  for (const action of [mouse.preventDefault, mouse.stopPropagation, mouse.stopImmediatePropagation]) {
+    expect(Object.isFrozen(action)).toBe(true);
+    expect(() => action()).toThrow(TypeError);
+    for (const receiver of [null, 1, {}, Object.create(mouse), a, pointer, other])
+      expect(() => action.call(receiver)).toThrow(TypeError);
+  }
+});
+
+test("throwing listeners also expire event actions", () => {
+  const { domain, root, win } = fixture();
+  win.happyDOM.settings.disableErrorCapturing = true;
+  const pad = domain.mount(root()).createDiv();
+  let snapshot!: SafeEvent;
+  pad.onClick(event => {
+    snapshot = event;
+    throw Error("listener failed");
+  });
+  const raw = getRealNode(domain, pad)!;
+  const native = new win.Event("click", { cancelable: true });
+  expect(() => raw.dispatchEvent(native as unknown as Event)).toThrow("listener failed");
+  expect(snapshot.preventDefault()).toBe(false);
+  expect(native.defaultPrevented).toBe(false);
 });
