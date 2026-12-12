@@ -16,8 +16,8 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
     const root = mount.check();
     if (state !== "active") throw error("NODE_DISPOSED", "stylesheet");
     if (
-      !real || !parent || resolveParent(owner, root) !== parent || !p.node("isConnected", parent) ||
-      p.node("ownerDocument", real) !== owner.document || p.node("parentNode", real) !== parent
+      !real || !parent || resolveParent(owner, root) !== parent || !p.isConnected(parent) ||
+      p.ownerDocument(real) !== owner.document || p.parentNode(real) !== parent
     )
       throw error("EXTERNAL_NODE", "stylesheet");
     return real;
@@ -36,12 +36,12 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
       if (
         real &&
         parent &&
-        p.node("ownerDocument", real) === owner.document &&
-        p.node("parentNode", real) === parent
+        p.ownerDocument(real) === owner.document &&
+        p.parentNode(real) === parent
       ) {
-        p.node("textContent=", real, "");
-        if (p.node("ownerDocument", real) === owner.document && p.node("parentNode", real) === parent)
-          p.node("removeChild", parent, real);
+        p.setElementText(real, "");
+        if (p.ownerDocument(real) === owner.document && p.parentNode(real) === parent)
+          p.removeChild(parent, real);
       }
       real = parent = null;
       mount.removeSheet(dispose);
@@ -51,26 +51,26 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
   }
   const sheet = owner.complete<SafeStyleSheet>({
     getCSS() {
-      return p.node("textContent", check());
+      return p.elementText(check());
     },
     setCSS(css) {
       const real = check();
       requireString(css);
       if (scanCSSNetworkRisk(css)) throw error("URL_DENIED", "setCSS");
-      p.node("textContent=", real, css);
+      p.setElementText(real, css);
     },
     dispose,
   });
   if (isDisposed()) throw error("NODE_DISPOSED", "stylesheet");
   mount.check();
   const currentParent = resolveParent(owner, root);
-  if (!currentParent || currentParent !== initialParent || !p.node("isConnected", currentParent))
+  if (!currentParent || currentParent !== initialParent || !p.isConnected(currentParent))
     throw error("INVALID_ROOT", "stylesheet");
   parent = currentParent;
   real = owner.createInternalElement("style");
   mount.addSheet(dispose);
   try {
-    p.node("appendChild", parent, real);
+    p.appendChild(parent, real);
   } catch (err) {
     dispose();
     throw err;
@@ -82,8 +82,8 @@ export function createSafeStyleSheet(owner: Owner, mount: ReturnType<Owner["clai
 
 function resolveParent(owner: Owner, root: Node): Node | null {
   const p = owner.platform;
-  const tree = p.node("getRootNode", root);
+  const tree = p.getRootNode(root);
   return p.isShadowRoot(tree)
     ? tree
-    : (p.call("Document", "head", owner.document!) ?? p.call("Document", "documentElement", owner.document!));
+    : (p.head(owner.document!) ?? p.documentElement(owner.document!));
 }

@@ -1,43 +1,37 @@
 import type { Owner, NodeEntry } from "./owner.ts";
 import type { SafeStyle } from "./types.ts";
-import { canonicalizeStyleProperty, validStyle } from "./validators.ts";
+import { validStyleValue } from "./css.ts";
 
 export function style(owner: Owner, entry: NodeEntry): SafeStyle {
   const p = owner.platform;
-  const declaration = () => p.call("HTMLElement", "style", owner.authorized(entry));
-  const css = (op: string, obj: CSSStyleDeclaration, ...args: string[]) =>
-    p.call("CSSStyleDeclaration", op, obj, ...args);
-  function property(key: unknown) {
-    const name = canonicalizeStyleProperty(key);
-    return owner.styles.allows(name) ? name : undefined;
-  }
+  const declaration = () => p.style(owner.authorized(entry));
   return {
     get(key) {
       const real = declaration();
-      const name = property(key);
-      return name ? css("getPropertyValue", real, name) : undefined;
+      const name = owner.styles.resolve(key);
+      return name ? p.getPropertyValue(real, name) : undefined;
     },
     set(key, value) {
       const real = declaration();
-      const name = property(key);
-      if (!name || !validStyle(name, value)) return false;
+      const name = owner.styles.resolve(key);
+      if (!name || !validStyleValue(name, value)) return false;
       const scratch = owner.scratch();
-      css("setProperty", scratch, name, value);
+      p.setProperty(scratch, name, value);
       let expected;
       try {
-        expected = css("getPropertyValue", scratch, name);
+        expected = p.getPropertyValue(scratch, name);
       } finally {
-        css("removeProperty", scratch, name);
+        p.removeProperty(scratch, name);
       }
       if (!expected) return false;
-      css("setProperty", real, name, expected);
-      return css("getPropertyValue", real, name) === expected;
+      p.setProperty(real, name, expected);
+      return p.getPropertyValue(real, name) === expected;
     },
     remove(key) {
       const real = declaration();
-      const name = property(key);
+      const name = owner.styles.resolve(key);
       if (!name) return false;
-      css("removeProperty", real, name);
+      p.removeProperty(real, name);
       return true;
     },
   };

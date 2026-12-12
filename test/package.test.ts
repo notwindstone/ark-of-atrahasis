@@ -17,6 +17,29 @@ test("packed entry points expose distinct capabilities and share domain identity
   ]);
   expect(Object.keys(host)).toEqual(["getRealNode"]);
   const validators = await import(name + "/validators");
+  expect(Object.keys(validators).sort()).toEqual([
+    "ALLOWED_BUTTON_TYPES",
+    "ALLOWED_INPUT_TYPES",
+    "FACTORY_TAGS",
+    "FORMATTING_TAGS",
+    "FORM_CONTROL_TAGS",
+    "LIST_TYPES",
+    "PUBLIC_EVENT_CATALOG",
+    "SAFE_STYLE_PROPERTIES",
+    "VOID_TAGS",
+    "canonicalizeStyleProperty",
+    "isAttrKeySafe",
+    "isButtonTypeAllowed",
+    "isInputTypeAllowed",
+    "isValidMimeType",
+    "requireBoolean",
+    "requireFiniteNumber",
+    "requireIntegerInRange",
+    "requireString",
+    "scanCSSNetworkRisk",
+    "validStyle",
+    "validateFactory",
+  ]);
   expect(typeof globalThis.document).toBe("undefined");
   const policies = await import(name + "/policies");
   expect(Object.keys(policies).sort()).toEqual(["createStylePolicy", "createURLPolicy"]);
@@ -57,4 +80,17 @@ test("built JavaScript contains no private field syntax", () => {
   const bundles = readdirSync("dist").filter(file => file.endsWith(".js"));
   expect(bundles.length).toBeGreaterThan(0);
   for (const file of bundles) expect(readFileSync("dist/" + file, "utf8")).not.toMatch(/#[a-zA-Z]/);
+});
+
+test("host bundle depends only on the shared registry", () => {
+  const seen = new Set<string>();
+  function visit(file: string) {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = readFileSync("dist/" + file, "utf8");
+    expect(source).not.toMatch(/\bOwner\b|SAFE_STYLE_PROPERTIES|__publicField/);
+    for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles)
+      visit(basename(fileName));
+  }
+  visit("host.js");
 });

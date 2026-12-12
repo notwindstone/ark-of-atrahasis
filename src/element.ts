@@ -27,7 +27,6 @@ const interfaces = {
   audio: "HTMLMediaElement",
   canvas: "HTMLCanvasElement",
   details: "HTMLDetailsElement",
-  dialog: "HTMLDialogElement",
   progress: "HTMLProgressElement",
   meter: "HTMLMeterElement",
 } as const;
@@ -43,11 +42,10 @@ export function createElement(owner: Owner, tag: string): SafeElement {
   const wrapper: Record<string, unknown> = {};
   const e = owner.register(real, wrapper, hasOwn(controlInterfaces, tag) ? (tag as TargetKind) : null);
   const check = () => owner.authorized(e);
-  const set = (node: Node, key: string, value: string) => p.call("Element", "setAttribute", node, key, value);
-  const get = (node: Node, key: string): string | null => p.call("Element", "getAttribute", node, key);
-  const del = (node: Node, key: string) => p.call("Element", "removeAttribute", node, key);
+  const { setAttribute: set, getAttribute: get, removeAttribute: del } = p;
   const iface = interfaces[tag as keyof typeof interfaces];
-  const prop = (node: Node, key: string, ...args: unknown[]) => p.call(iface, key, node, ...args);
+  const prop = (node: Node, key: string, value: string | number | boolean) =>
+    p.setPropertyValue(iface, key, node, value);
   try {
     if (tag === "input" || tag === "textarea" || tag === "select") set(real, "autocomplete", "off");
     if (tag === "button") prop(real, "type=", "button");
@@ -102,11 +100,11 @@ export function createElement(owner: Owner, tag: string): SafeElement {
     focus() {
       const node = check();
       if (!owner.allowFocus) throw error("POLICY_DENIED", "focus");
-      p.call("HTMLElement", "focus", node);
+      p.focus(node);
     },
     blur() {
       const node = check();
-      p.call("HTMLElement", "blur", node);
+      p.blur(node);
     },
   });
   for (const prefix of ["aria", "data"]) {
@@ -125,20 +123,20 @@ export function createElement(owner: Owner, tag: string): SafeElement {
       if (!owner.canReadValue(kind, node)) throw error("EXTERNAL_NODE", "value");
       return node;
     }
-    wrapper.getValue = () => prop(valueNode(), "value");
+    wrapper.getValue = () => p.value(kind, valueNode());
     wrapper.setValue = (v: unknown) => {
       const node = valueNode();
-      requireString(v);
+      const value = requireString(v);
       const owned = kind === "output" ? owner.ownedChildren(node) : null;
       try {
-        prop(node, "value=", v);
+        prop(node, "value=", value);
       } finally {
         if (owned) {
           owner.assertActive();
-          const text = p.node("firstChild", node);
-          if (text && p.node("nodeType", text) === 3 && !owner.byReal.has(text)) owner.internalText.add(text);
+          const text = p.firstChild(node);
+          if (text && p.nodeType(text) === 3 && !owner.byReal.has(text)) owner.internalText.add(text);
           for (const child of owned) {
-            if (!p.node("parentNode", child)) owner.revokeSubtree(child);
+            if (!p.parentNode(child)) owner.revokeSubtree(child);
           }
         }
       }
@@ -164,7 +162,7 @@ export function createElement(owner: Owner, tag: string): SafeElement {
       attributes("min max step pattern inputMode enterKeyHint");
       properties("checked", requireBoolean);
       wrapper.getChecked = () => {
-        return prop(check(), "checked");
+        return p.checked(check());
       };
       wrapper.setAutofocus = (v: unknown) => {
         const node = check();
@@ -238,11 +236,6 @@ export function createElement(owner: Owner, tag: string): SafeElement {
         return requireString(v);
       });
       break;
-    case "track":
-      url("track.src");
-      attributes("kind srclang label");
-      attributes("default", requireBoolean);
-      break;
     case "th":
     case "td":
       attributes("colspan", (v) => requireIntegerInRange(v, 1, 1000));
@@ -254,8 +247,10 @@ export function createElement(owner: Owner, tag: string): SafeElement {
       properties("width height", nonnegative);
       break;
     case "details":
-    case "dialog":
       properties("open", requireBoolean);
+      break;
+    case "dialog":
+      attributes("open", requireBoolean);
       break;
     case "meter":
     case "progress":

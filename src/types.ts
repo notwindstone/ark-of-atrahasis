@@ -1,5 +1,5 @@
 import type { SafeStylePolicy, SafeURLPolicy } from "./policies.ts";
-import type { PUBLIC_EVENT_CATALOG, ALLOWED_INPUT_TYPES, FORMATTING_TAGS, LIST_TYPES } from "./validators.ts";
+import type { PUBLIC_EVENT_CATALOG, ALLOWED_BUTTON_TYPES, ALLOWED_INPUT_TYPES, FORMATTING_TAGS, LIST_TYPES } from "./validators.ts";
 
 export interface SafeDomainOptions {
   harden?: Hardener | undefined;
@@ -274,7 +274,7 @@ export interface SafeOptionElement extends SafeContainerElement {
 
 export interface SafeButtonElement extends SafeContainerElement {
   getValue(): string;
-  setType(type: "button"): void;
+  setType(type: (typeof ALLOWED_BUTTON_TYPES)[number]): void;
   setDisabled(value: boolean): void;
   setName(value: string): void;
   setValue(value: string): void;
@@ -363,13 +363,6 @@ export interface SafeMeterElement extends SafeContainerElement {
 
 export type ListType = (typeof LIST_TYPES)[number];
 
-export interface SafeTrackElement extends SafeVoidElement {
-  setSrc(value: string): void;
-  setKind(value: string): void;
-  setSrclang(value: string): void;
-  setLabel(value: string): void;
-  setDefault(value: boolean): void;
-}
 export interface SafeOptgroupElement extends SafeContainerElement {
   setLabel(value: string): void;
   setDisabled(value: boolean): void;
@@ -393,8 +386,7 @@ export type FormattingTag = (typeof FORMATTING_TAGS)[number];
 
 export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 
-export interface SafeDocument extends TreeOperations {
-  dispose(): void;
+export interface SafeDocumentView extends TreeOperations {
   createBdi(): SafeContainerElement;
   createDiv(): SafeContainerElement;
   createSpan(): SafeContainerElement;
@@ -447,7 +439,6 @@ export interface SafeDocument extends TreeOperations {
   createVideo(): SafeVideoElement;
   createAudio(): SafeAudioElement;
   createSource(): SafeSourceElement;
-  createTrack(): SafeTrackElement;
   createPicture(): SafeContainerElement;
   createCanvas(): SafeCanvasElement;
 
@@ -472,4 +463,8 @@ export interface SafeDocument extends TreeOperations {
   createStyle(): SafeStyleSheet;
 
   getElement(id: string): SafeElement | null;
+}
+
+export interface SafeDocument extends SafeDocumentView {
+  dispose(): void;
 }

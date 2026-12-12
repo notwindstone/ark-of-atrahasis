@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Window } from "happy-dom";
 import { createSafeDomain, createStylePolicy, createURLPolicy } from "../src/index.ts";
 import { getRealNode } from "../src/host.ts";
 import { error } from "../src/errors.ts";
@@ -56,7 +57,7 @@ test("stylesheets require host opt-in, filter network syntax and follow the moun
       "-webkit-image-set(x)",
       "/*",
     ]) {
-      expect(v.hasCssUrl(css)).toBe(true);
+      expect(v.scanCSSNetworkRisk(css)).toBe(true);
       fails("URL_DENIED", () => sheet.setCSS(css));
       expect(sheet.getCSS()).toBe(safe);
     }
@@ -352,4 +353,79 @@ test("host policy replacement applies atomically to existing wrappers across mou
   });
   fails("DOCUMENT_DISPOSED", () => domain.setURLPolicy(closingPolicy));
   fails("DOCUMENT_DISPOSED", () => domain.setURLPolicy());
+});
+
+test.each(["native", "hidden"])("dialog open reflects presence with %s HTMLDialogElement", mode => {
+  const win = new Window();
+  const exposed = mode === "native";
+  if (!exposed) Object.defineProperty(win, "HTMLDialogElement", { value: undefined });
+  expect(typeof win.HTMLDialogElement).toBe(exposed ? "function" : "undefined");
+  const document = win.document as unknown as Document;
+  const domain = createSafeDomain(document);
+  const dialog = domain.mount(document.body).createDialog();
+  const raw = getRealNode(domain, dialog) as HTMLDialogElement;
+  for (const open of [true, false]) {
+    dialog.setOpen(open);
+    expect(raw.hasAttribute("open")).toBe(open);
+    if (exposed) expect(raw.open).toBe(open);
+  }
+  fails("INVALID_ARGUMENT", () => dialog.setOpen("false" as never));
+});
+
+test("track factories and URL grants are unavailable", () => {
+  const { domain, root } = fixture();
+  // @ts-expect-error Track is absent from both the type and the runtime facade.
+  expect(domain.mount(root()).createTrack).toBeUndefined();
+  expect(v.VOID_TAGS).not.toContain("track");
+  fails("INVALID_ARGUMENT", () => v.validateFactory("createTrack"));
+  fails("INVALID_POLICY", () => createURLPolicy({
+    // @ts-expect-error A removed sink must also be rejected in JavaScript.
+    sinks: { "track.src": { allowedOrigins: ["https://example.test"] } },
+  }));
+});
+
+test("query and fragment permissions distinguish empty markers and fragment content", () => {
+  const baseURL = "https://a.test/p";
+  for (const allowQuery of [true, false]) {
+    for (const allowFragment of [true, false]) {
+      const urls = createURLPolicy({ baseURL, sinks: { "image.src": {
+        allowedScopes: [baseURL], allowQuery, allowFragment,
+      } } });
+      for (const suffix of ["?", "?x"]) expect(urls.decide("image.src", suffix).allowed).toBe(allowQuery);
+      for (const suffix of ["#", "#?", "#a?b"]) expect(urls.decide("image.src", suffix).allowed).toBe(allowFragment);
+      expect(urls.decide("image.src", "?#").allowed).toBe(allowQuery && allowFragment);
+    }
+  }
+});
+
+test("whole-origin grants override path scopes while denials stay fresh and frozen", () => {
+  const urls = createURLPolicy({ sinks: { "anchor.href": {
+    allowedOrigins: ["https://a.test"], allowedScopes: ["https://a.test/path", "https://b.test/path/"],
+  } } });
+  expect(urls.decide("anchor.href", "https://a.test/else").allowed).toBe(true);
+  const deny = () => urls.decide("anchor.href", "https://b.test/path");
+  const result = deny();
+  expect(result).toMatchObject({ allowed: false, error: { code: "URL_DENIED", operation: "anchor.href" } });
+  expect(Object.isFrozen(result)).toBe(true);
+  expect(result).not.toBe(deny());
+});
+
+test("style policy and inline operations share canonical validation", () => {
+  const stylePolicy = { allowedProperties: ["fontFamily"] };
+  const compiled = createStylePolicy(stylePolicy);
+  const { domain, root } = fixture({ stylePolicy });
+  const style = domain.mount(root()).createDiv().style;
+  expect(style.set("font-family", "serif")).toBe(true);
+  for (const key of [null, {}, false, new String("fontFamily"), "FontFamily", "font_family", "fontFamily "]) {
+    expect(v.canonicalizeStyleProperty(key)).toBeUndefined();
+    expect(v.validStyle(key, "serif")).toBe(false);
+    expect(compiled.allows(key)).toBe(false);
+    expect(style.get(key as string)).toBeUndefined();
+    expect(style.set(key as string, "sans-serif")).toBe(false);
+    expect(style.remove(key as string)).toBe(false);
+  }
+  expect(style.set("color", "red")).toBe(false);
+  expect(style.get("fontFamily")).toBe("serif");
+  expect(style.remove("fontFamily")).toBe(true);
+  expect(style.get("font-family")).toBe("");
 });

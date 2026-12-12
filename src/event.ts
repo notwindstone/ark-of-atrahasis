@@ -1,5 +1,5 @@
 import type { NodeEntry, Owner } from "./owner.ts";
-import { mouseNumbers, pointerNumbers, touchNumbers, type Platform } from "./platform.ts";
+import { modifiers, mouseNumbers, pointerNumbers, touchNumbers, type Platform } from "./platform.ts";
 import { PUBLIC_EVENT_CATALOG } from "./validators.ts";
 import { error } from "./errors.ts";
 import type { DeclarativeListenerOptions, EventHandler, SafeEvent } from "./types.ts";
@@ -9,50 +9,59 @@ const catalog = new Map<string, (typeof PUBLIC_EVENT_CATALOG)[keyof typeof PUBLI
 );
 type Kind = SafeEvent["kind"];
 type Fields = readonly [Parameters<Platform["event"]>[0], string, string | number | boolean | null];
-const modifiers = "ctrlKey altKey shiftKey metaKey";
-const fields: Record<Kind, Fields[]> = {
-  generic: [],
-  keyboard: [
-    ["KeyboardEvent", modifiers, false],
-    ["KeyboardEvent", "key code", ""],
-    ["KeyboardEvent", "location", 0],
-    ["KeyboardEvent", "repeat isComposing", false],
-  ],
-  mouse: [
-    ["MouseEvent", modifiers, false],
-    ["MouseEvent", mouseNumbers, 0],
-  ],
-  pointer: [
-    ["PointerEvent", pointerNumbers, 0],
-    ["PointerEvent", "pointerType", ""],
-    ["PointerEvent", "isPrimary", false],
-  ],
-  touch: [["TouchEvent", modifiers, false]],
-  focus: [],
-  input: [
-    ["InputEvent", "data", null],
-    ["InputEvent", "inputType", ""],
-    ["InputEvent", "isComposing", false],
-  ],
-};
+function projector(groups: Fields[]) {
+  const fields = groups.flatMap(([iface, names, fallback]) =>
+    names.split(" ").map(name => ({ iface, name, fallback, type: fallback === null ? "string" : typeof fallback })),
+  );
+  return (p: Platform, raw: object, out: Record<string, unknown>) => {
+    for (const { iface, name, fallback, type } of fields) {
+      const value = p.event(iface, name, raw);
+      out[name] = typeof value === type ? value : fallback;
+    }
+  };
+}
 const base: Fields[] = [
   ["Event", "eventPhase timeStamp", 0],
   ["Event", "bubbles cancelable composed defaultPrevented", false],
 ];
-function scalars(p: Platform, raw: object, spec: Fields[], out: Record<string, unknown>) {
-  for (const [iface, names, fallback] of spec)
-    for (const name of names.split(" ")) {
-      const value = p.event(iface, name, raw);
-      out[name] = typeof value === (fallback === null ? "string" : typeof fallback) ? value : fallback;
-    }
-}
+const mouse: Fields[] = [
+  ...base,
+  ["MouseEvent", modifiers, false],
+  ["MouseEvent", mouseNumbers, 0],
+];
+const projectors = {
+  generic: projector(base),
+  focus: projector(base),
+  mouse: projector(mouse),
+  keyboard: projector([
+    ...base,
+    ["KeyboardEvent", modifiers, false],
+    ["KeyboardEvent", "key code", ""],
+    ["KeyboardEvent", "location", 0],
+    ["KeyboardEvent", "repeat isComposing", false],
+  ]),
+  pointer: projector([
+    ...mouse,
+    ["PointerEvent", pointerNumbers, 0],
+    ["PointerEvent", "pointerType", ""],
+    ["PointerEvent", "isPrimary", false],
+  ]),
+  touch: projector([...base, ["TouchEvent", modifiers, false]]),
+  input: projector([
+    ...base,
+    ["InputEvent", "data", null],
+    ["InputEvent", "inputType", ""],
+    ["InputEvent", "isComposing", false],
+  ]),
+} satisfies Record<Kind, ReturnType<typeof projector>>;
+const projectTouch = projector([["Touch", touchNumbers, 0]]);
 
 function* touchEntries(p: Platform, list: TouchList | Touch[]) {
   if (Array.isArray(list)) {
     for (let i = 0; i < list.length; i++) yield list[i];
   } else if (p.hasTouchListItem) {
     const length = p.event("TouchList", "length", list);
-    for (let i = 0; i < length; i++) yield p.call("TouchList", "item", list, i);
+    if (typeof length === "number") for (let i = 0; i < length; i++) yield p.touchAt(list, i);
   } else {
     // Web IDL exposes own indexed entries even when the realm hides the interface.
     const length = Object.getOwnPropertyDescriptor(list, "length")?.value;
@@ -75,20 +84,20 @@ function snapshotTouchList(owner: Owner, list: TouchList | Touch[] | undefined) 
   const touches = [];
   for (const raw of touchEntries(p, list)) {
     const touch = {
-      target: owner.resolveEventTarget(p.event("Touch", "target", raw)) ?? {
+      target: owner.resolveEventTarget(p.eventTarget("Touch", "target", raw)) ?? {
         id: "",
       },
     };
-    scalars(p, raw, [["Touch", touchNumbers, 0]], touch);
+    projectTouch(p, raw, touch);
     touches.push(touch);
   }
   return touches;
 }
 
 function nativeEventCell(p: Platform | undefined, raw: Event | undefined) {
-  function invoke(op: string) {
+  function invoke(op: keyof DeclarativeListenerOptions) {
     if (!p || !raw) return false;
-    p.call("Event", op, raw);
+    p[op](raw);
     return true;
   }
   return {
@@ -105,14 +114,14 @@ function nativeEventCell(p: Platform | undefined, raw: Event | undefined) {
 }
 function dispatch(
   owner: Owner, listener: NodeEntry, raw: Event, type: string, kind: Kind,
-  handler: EventHandler, isActive: () => boolean,
+  project: ReturnType<typeof projector>, handler: EventHandler, isActive: () => boolean,
 ) {
   const p = owner.platform;
   const cell = nativeEventCell(p, raw);
   try {
-    const rawTarget = p.event("Event", "target", raw);
+    const rawTarget = p.eventTarget("Event", "target", raw);
     const target = owner.resolveEventTarget(rawTarget);
-    const current = p.event("Event", "currentTarget", raw);
+    const current = p.eventTarget("Event", "currentTarget", raw);
     const snapshot: Record<string, unknown> = {
       type,
       kind,
@@ -124,21 +133,19 @@ function dispatch(
       target: target ?? { id: "" },
       currentTarget: (current === rawTarget ? target : owner.resolveEventTarget(current)) ?? { id: "" },
     };
-    scalars(p, raw, base, snapshot);
-    if (kind === "pointer") scalars(p, raw, fields.mouse, snapshot);
-    scalars(p, raw, fields[kind], snapshot);
+    project(p, raw, snapshot);
     if (!target && kind === "keyboard") Object.assign(snapshot, { key: "", code: "" });
     if (!target && kind === "input") Object.assign(snapshot, { data: null, inputType: "" });
     if (kind === "mouse" || kind === "pointer" || kind === "focus") {
-      const target = p.event(kind === "focus" ? "FocusEvent" : "MouseEvent", "relatedTarget", raw);
+      const target = p.eventTarget(kind === "focus" ? "FocusEvent" : "MouseEvent", "relatedTarget", raw);
       snapshot.relatedTarget = target ? (owner.resolveEventTarget(target) ?? { id: "" }) : null;
     }
     if (kind === "touch")
       for (const key of ["touches", "targetTouches", "changedTouches"])
-        snapshot[key] = snapshotTouchList(owner, p.event("TouchEvent", key, raw));
+        snapshot[key] = snapshotTouchList(owner, p.touches(key, raw));
     const event = owner.complete(snapshot) as unknown as SafeEvent;
     if (!isActive() || !owner.canDispatch(listener)) return;
-    if (target && rawTarget !== current && !owner.canDispatch(owner.byReal.get(rawTarget)!)) return;
+    if (target && rawTarget !== current && !owner.canDispatch(owner.byReal.get(rawTarget!)!)) return;
     handler(event);
   } finally {
     cell.close();
@@ -167,6 +174,7 @@ export function eventMethods(owner: Owner, e: NodeEntry) {
     const event = catalog.get(type);
     if (!event) throw error("UNSUPPORTED_EVENT", "addEventListener");
     if (typeof handler !== "function") throw error("INVALID_ARGUMENT", "handler");
+    const project = projectors[event.kind];
     const actions = readActions(options);
     // A Proxy trap in the options record can reenter the mount.
     if (options !== undefined) owner.authorized(e);
@@ -174,14 +182,13 @@ export function eventMethods(owner: Owner, e: NodeEntry) {
     const isActive = () => active;
     const listener = (raw: Event) => {
       if (!active || !owner.canDispatch(e)) return;
-      for (const action of actions) owner.platform.call("Event", action, raw);
-      owner.withPlatform(() => dispatch(owner, e, raw, type, event.kind, handler, isActive));
+      for (const action of actions) owner.platform[action](raw);
+      owner.withPlatform(() => dispatch(owner, e, raw, type, event.kind, project, handler, isActive));
     };
-    const native = (op: string) => owner.platform.call("EventTarget", op, e.real!, type, listener);
-    native("addEventListener");
+    owner.platform.addEventListener(e.real!, type, listener);
     const cleanup = owner.track(e, () => {
       active = false;
-      native("removeEventListener");
+      owner.platform.removeEventListener(e.real!, type, listener);
     });
     active = e.listeners?.has(cleanup) === true;
     return cleanup;
