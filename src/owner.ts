@@ -10,19 +10,15 @@ const ownedNodes = new WeakSet<Node>();
 export interface NodeEntry {
   real: Node | null;
   wrapper: object | null;
+  readonly prototype: object;
   state: "pending" | "active" | "disposed";
   targetKind: TargetKind | null;
   listeners: Set<() => void> | null;
 }
-function deepFreeze<T>(value: T): T {
-  const seen = new WeakSet<object>();
-  function visit(obj: unknown) {
-    if (!obj || (typeof obj !== "object" && typeof obj !== "function") || seen.has(obj)) return;
-    seen.add(obj);
-    Object.freeze(obj);
-    for (const d of Object.values(Object.getOwnPropertyDescriptors(obj))) visit(d.value);
-  }
-  visit(value);
+export function deepFreeze<T>(value: T): T {
+  if (!value || (typeof value !== "object" && typeof value !== "function") || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const key of Reflect.ownKeys(value)) deepFreeze(Object.getOwnPropertyDescriptor(value, key)!.value);
   return value;
 }
 
@@ -73,6 +69,7 @@ export class Owner {
   readonly allowFormControls;
   private harden: Hardener | null;
   readonly byReal = new WeakMap<Node, NodeEntry>();
+  readonly nodePrototypes = new Map<string, object>();
   readonly byWrapper = new WeakMap<object, NodeEntry>();
   private readonly mounts = new Map<
     Node,
@@ -156,10 +153,12 @@ export class Owner {
     return (this.scratchStyle ??= this.platform.style(this.createInternalElement("div")));
   }
   // Native teardown and synchronous event actions may finish after a reentrant dispose().
-  withPlatform<T>(operation: () => T): T {
+  withPlatform(operation: () => void): void;
+  withPlatform<T>(operation: (arg: T) => void, arg: T): void;
+  withPlatform<T>(operation: (arg: T) => void, arg?: T) {
     this.platformUsers++;
     try {
-      return operation();
+      operation(arg!);
     } finally {
       if (--this.platformUsers === 0 && this.urls === null) this.clearPlatform();
     }
@@ -212,6 +211,7 @@ export class Owner {
     const entry: NodeEntry = {
       real,
       wrapper,
+      prototype: Object.getPrototypeOf(wrapper),
       targetKind,
       state: "pending",
       listeners: null,
@@ -221,6 +221,13 @@ export class Owner {
     this.byReal.set(real, entry);
     this.byWrapper.set(wrapper, entry);
     return entry;
+  }
+  receiver(prototype: object) {
+    return (wrapper: object) => {
+      const entry = this.byWrapper.get(wrapper);
+      if (!entry || entry.prototype !== prototype) throw new TypeError("Invalid node receiver");
+      return entry;
+    };
   }
   authorized(entry: NodeEntry) {
     this.assertActive();
@@ -455,6 +462,7 @@ export class Owner {
       this.revoke(entry);
     });
     this.entries.clear();
+    this.nodePrototypes.clear();
     this.harden = null;
     this.scratchStyle = null;
     this.urls = null;

@@ -1,4 +1,4 @@
-import type { NodeEntry, Owner } from "./owner.ts";
+import { deepFreeze, type NodeEntry, type Owner } from "./owner.ts";
 import { modifiers, mouseNumbers, pointerNumbers, touchNumbers, type Platform } from "./platform.ts";
 import { PUBLIC_EVENT_CATALOG } from "./validators.ts";
 import { error } from "./errors.ts";
@@ -94,61 +94,79 @@ function snapshotTouchList(owner: Owner, list: TouchList | Touch[] | undefined) 
   return touches;
 }
 
-function nativeEventCell(p: Platform | undefined, raw: Event | undefined) {
-  function invoke(op: keyof DeclarativeListenerOptions) {
-    if (!p || !raw) return false;
-    p[op](raw);
+// A retained snapshot must not keep its owner or platform alive.
+function eventShape(kind: Kind) {
+  const entries = new WeakMap<object, { platform: Platform; raw: Event } | null>();
+  function invoke(receiver: object, action: keyof DeclarativeListenerOptions) {
+    const active = entries.get(receiver);
+    if (active === undefined) throw new TypeError("Invalid event receiver");
+    if (!active) return false;
+    active.platform[action](active.raw);
     return true;
   }
-  return {
-    actions: {
-      preventDefault: () => invoke("preventDefault"),
-      stopPropagation: () => invoke("stopPropagation"),
-      stopImmediatePropagation: () => invoke("stopImmediatePropagation"),
-    },
-    close() {
-      raw = undefined;
-      p = undefined;
-    },
-  };
+  const prototype = deepFreeze({
+    preventDefault() { return invoke(this, "preventDefault"); },
+    stopPropagation() { return invoke(this, "stopPropagation"); },
+    stopImmediatePropagation() { return invoke(this, "stopImmediatePropagation"); },
+  });
+  return { kind, project: projectors[kind], prototype, entries };
 }
+type EventShape = ReturnType<typeof eventShape>;
+const shapes = new WeakMap<Owner, Map<Kind, EventShape>>();
+function shapeFor(owner: Owner, kind: Kind) {
+  let kinds = shapes.get(owner);
+  if (!kinds) {
+    kinds = new Map();
+    shapes.set(owner, kinds);
+  }
+  let shape = kinds.get(kind);
+  if (!shape) {
+    shape = eventShape(kind);
+    kinds.set(kind, shape);
+  }
+  return shape;
+}
+
 function dispatch(
-  owner: Owner, listener: NodeEntry, raw: Event, type: string, kind: Kind,
-  project: ReturnType<typeof projector>, handler: EventHandler, isActive: () => boolean,
+  owner: Owner, listener: NodeEntry, raw: Event, type: string,
+  shape: EventShape, handler: EventHandler, isActive: () => boolean,
 ) {
   const p = owner.platform;
-  const cell = nativeEventCell(p, raw);
+  const { kind } = shape;
+  const rawTarget = p.eventTarget("Event", "target", raw);
+  const target = owner.resolveEventTarget(rawTarget);
+  const current = p.eventTarget("Event", "currentTarget", raw);
+  const snapshot: Record<string, unknown> = {
+    __proto__: shape.prototype,
+    type,
+    kind,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    metaKey: false,
+    target: target ?? { id: "" },
+    currentTarget: (current === rawTarget ? target : owner.resolveEventTarget(current)) ?? { id: "" },
+  };
+  shape.project(p, raw, snapshot);
+  if (!target && kind === "keyboard") Object.assign(snapshot, { key: "", code: "" });
+  if (!target && kind === "input") Object.assign(snapshot, { data: null, inputType: "" });
+  if (kind === "mouse" || kind === "pointer" || kind === "focus") {
+    const target = p.eventTarget(kind === "focus" ? "FocusEvent" : "MouseEvent", "relatedTarget", raw);
+    snapshot.relatedTarget = target ? (owner.resolveEventTarget(target) ?? { id: "" }) : null;
+  }
+  if (kind === "touch")
+    for (const key of ["touches", "targetTouches", "changedTouches"])
+      snapshot[key] = snapshotTouchList(owner, p.touches(key, raw));
+  // Hardening can reenter. Brand the snapshot now, but grant actions only during delivery.
+  shape.entries.set(snapshot, null);
+  const event = owner.complete(snapshot) as unknown as SafeEvent;
+  if (!isActive() || !owner.canDispatch(listener)) return;
+  if (target && rawTarget !== current && !owner.canDispatch(owner.byReal.get(rawTarget!)!)) return;
+  shape.entries.set(snapshot, { platform: p, raw });
   try {
-    const rawTarget = p.eventTarget("Event", "target", raw);
-    const target = owner.resolveEventTarget(rawTarget);
-    const current = p.eventTarget("Event", "currentTarget", raw);
-    const snapshot: Record<string, unknown> = {
-      type,
-      kind,
-      ctrlKey: false,
-      altKey: false,
-      shiftKey: false,
-      metaKey: false,
-      ...cell.actions,
-      target: target ?? { id: "" },
-      currentTarget: (current === rawTarget ? target : owner.resolveEventTarget(current)) ?? { id: "" },
-    };
-    project(p, raw, snapshot);
-    if (!target && kind === "keyboard") Object.assign(snapshot, { key: "", code: "" });
-    if (!target && kind === "input") Object.assign(snapshot, { data: null, inputType: "" });
-    if (kind === "mouse" || kind === "pointer" || kind === "focus") {
-      const target = p.eventTarget(kind === "focus" ? "FocusEvent" : "MouseEvent", "relatedTarget", raw);
-      snapshot.relatedTarget = target ? (owner.resolveEventTarget(target) ?? { id: "" }) : null;
-    }
-    if (kind === "touch")
-      for (const key of ["touches", "targetTouches", "changedTouches"])
-        snapshot[key] = snapshotTouchList(owner, p.touches(key, raw));
-    const event = owner.complete(snapshot) as unknown as SafeEvent;
-    if (!isActive() || !owner.canDispatch(listener)) return;
-    if (target && rawTarget !== current && !owner.canDispatch(owner.byReal.get(rawTarget!)!)) return;
     handler(event);
   } finally {
-    cell.close();
+    shape.entries.set(snapshot, null);
   }
 }
 function readActions(options?: DeclarativeListenerOptions): (keyof DeclarativeListenerOptions)[] {
@@ -168,22 +186,23 @@ function readActions(options?: DeclarativeListenerOptions): (keyof DeclarativeLi
     throw error("INVALID_ARGUMENT", "listener options");
   }
 }
-export function eventMethods(owner: Owner, e: NodeEntry) {
-  function listen(type: string, handler: EventHandler, options?: DeclarativeListenerOptions) {
+export function eventMethods(owner: Owner, entry: (receiver: object) => NodeEntry) {
+  function listen(e: NodeEntry, type: string, handler: EventHandler, options?: DeclarativeListenerOptions) {
     owner.authorized(e);
     const event = catalog.get(type);
     if (!event) throw error("UNSUPPORTED_EVENT", "addEventListener");
     if (typeof handler !== "function") throw error("INVALID_ARGUMENT", "handler");
-    const project = projectors[event.kind];
+    const shape = shapeFor(owner, event.kind);
     const actions = readActions(options);
     // A Proxy trap in the options record can reenter the mount.
     if (options !== undefined) owner.authorized(e);
     let active = false;
     const isActive = () => active;
+    const deliver = (raw: Event) => dispatch(owner, e, raw, type, shape, handler, isActive);
     const listener = (raw: Event) => {
       if (!active || !owner.canDispatch(e)) return;
       for (const action of actions) owner.platform[action](raw);
-      owner.withPlatform(() => dispatch(owner, e, raw, type, event.kind, project, handler, isActive));
+      owner.withPlatform(deliver, raw);
     };
     owner.platform.addEventListener(e.real!, type, listener);
     const cleanup = owner.track(e, () => {
@@ -193,13 +212,16 @@ export function eventMethods(owner: Owner, e: NodeEntry) {
     active = e.listeners?.has(cleanup) === true;
     return cleanup;
   }
-  return {
-    addEventListener: listen,
-    ...Object.fromEntries(
-      Object.entries(PUBLIC_EVENT_CATALOG).map(([method, { type }]) => [
-        method,
-        (handler: EventHandler, options?: DeclarativeListenerOptions) => listen(type, handler, options),
-      ]),
-    ),
+  const methods = {
+    addEventListener(type: string, handler: EventHandler, options?: DeclarativeListenerOptions) {
+      return listen(entry(this), type, handler, options);
+    },
   };
+  for (const [method, { type }] of Object.entries(PUBLIC_EVENT_CATALOG))
+    Object.assign(methods, {
+      [method](handler: EventHandler, options?: DeclarativeListenerOptions) {
+        return listen(entry(this), type, handler, options);
+      },
+    });
+  return methods;
 }

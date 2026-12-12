@@ -22,6 +22,10 @@ domain.dispose();         // Removes mounted nodes, listeners and stylesheets.
 
 Mount a connected element or shadow root. Mount handles have tree operations and semantic factories. Factories return detached nodes. Use `detach()` to keep a node for reuse and `dispose()` to revoke it and its owned descendants. A released root can be mounted again. For a single mount, `createSafeDocument(root, options)` creates a private domain and disposes it with the handle.
 
+Element, text node, inline style and event methods require a receiver, just like native DOM methods. Wrappers with the same capabilities in one domain share a frozen prototype. Call `input.setValue(value)` directly or pass `value => input.setValue(value)` as a callback. Calling a method without a receiver, on a different kind of wrapper or across domains throws `TypeError`. Spreading a wrapper copies its own data and omits these methods.
+
+Domain, mount (`SafeDocument` and `SafeDocumentView`) and stylesheet methods remain own enumerable properties that work when detached. A mount can still be copied with `{ ...gui }`.
+
 IDs, names, label references and CSS selectors use native document semantics. Aliases in the same document share that namespace. Moving an owned node beneath an unowned element makes it ineligible for guest operations and event projection. Hosts should keep mount roots under their control.
 
 ## Host policy
