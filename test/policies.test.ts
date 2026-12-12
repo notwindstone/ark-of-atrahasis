@@ -383,3 +383,29 @@ test("track factories and URL grants are unavailable", () => {
     sinks: { "track.src": { allowedOrigins: ["https://example.test"] } },
   }));
 });
+
+test("query and fragment permissions distinguish empty markers and fragment content", () => {
+  const baseURL = "https://a.test/p";
+  for (const allowQuery of [true, false]) {
+    for (const allowFragment of [true, false]) {
+      const urls = createURLPolicy({ baseURL, sinks: { "image.src": {
+        allowedScopes: [baseURL], allowQuery, allowFragment,
+      } } });
+      for (const suffix of ["?", "?x"]) expect(urls.decide("image.src", suffix).allowed).toBe(allowQuery);
+      for (const suffix of ["#", "#?", "#a?b"]) expect(urls.decide("image.src", suffix).allowed).toBe(allowFragment);
+      expect(urls.decide("image.src", "?#").allowed).toBe(allowQuery && allowFragment);
+    }
+  }
+});
+
+test("whole-origin grants override path scopes while denials stay fresh and frozen", () => {
+  const urls = createURLPolicy({ sinks: { "anchor.href": {
+    allowedOrigins: ["https://a.test"], allowedScopes: ["https://a.test/path", "https://b.test/path/"],
+  } } });
+  expect(urls.decide("anchor.href", "https://a.test/else").allowed).toBe(true);
+  const deny = () => urls.decide("anchor.href", "https://b.test/path");
+  const result = deny();
+  expect(result).toMatchObject({ allowed: false, error: { code: "URL_DENIED", operation: "anchor.href" } });
+  expect(Object.isFrozen(result)).toBe(true);
+  expect(result).not.toBe(deny());
+});

@@ -52,38 +52,50 @@ function compileSink(rule: unknown, URLImpl: URLConstructor, op: string) {
     if (protocol !== "https:" && protocol !== "http:") invalid(op);
     protocols.add(protocol);
   }
-  const origins = new Set<string>();
-  const scopes = new Map<string, string[]>();
+  const grants = new Map<string, true | string | string[]>();
   for (const key of ["allowedOrigins", "allowedScopes"] as const) {
     const values = field(key);
     if (values === undefined) continue;
     for (const value of items(values, op)) {
       const url = httpURL(value, URLImpl, op);
       if (!protocols.has(url.protocol) || /[?#]/.test(url.href)) invalid(op);
+      const { origin, pathname } = url;
       if (key === "allowedOrigins") {
-        if (url.pathname !== "/") invalid(op);
-        origins.add(url.origin);
+        if (pathname !== "/") invalid(op);
+        grants.set(origin, true);
       } else {
-        const paths = scopes.get(url.origin);
-        if (paths) paths.push(url.pathname);
-        else scopes.set(url.origin, [url.pathname]);
+        const paths = grants.get(origin);
+        if (paths === true) continue;
+        if (paths === undefined) grants.set(origin, pathname);
+        else if (typeof paths === "string") grants.set(origin, [paths, pathname]);
+        else paths.push(pathname);
       }
     }
   }
-  if (!origins.size && !scopes.size) invalid(op);
+  if (!grants.size) invalid(op);
   const length = field("maxLength");
   const maxLength = length === undefined ? 2048 : length;
   if (typeof maxLength !== "number" || !Number.isInteger(maxLength) || maxLength < 1 || maxLength > 65536)
     invalid(op);
   return {
-    origins,
-    scopes,
+    grants: grants as ReadonlyMap<string, true | string | readonly string[]>,
     protocols,
     maxLength,
     credentials: flag("allowCredentials"),
     query: flag("allowQuery"),
     fragment: flag("allowFragment"),
   };
+}
+
+function matchesPath(pathname: string, scope: string) {
+  return pathname.startsWith(scope) &&
+    (pathname.length === scope.length || scope.endsWith("/") || pathname[scope.length] === "/");
+}
+
+function matchesScope(pathname: string, paths: string | readonly string[]) {
+  if (typeof paths === "string") return matchesPath(pathname, paths);
+  for (const path of paths) if (matchesPath(pathname, path)) return true;
+  return false;
 }
 
 export function compileURLPolicy(policy: SafeURLPolicy | undefined, URLImpl: URLConstructor) {
@@ -120,18 +132,19 @@ export function compileURLPolicy(policy: SafeURLPolicy | undefined, URLImpl: URL
       } catch {
         return deny();
       }
+      const { href, protocol, origin } = url;
+      const grant = rule.grants.get(origin);
+      if (href.length > rule.maxLength || !rule.protocols.has(protocol) || grant === undefined) return deny();
+      const hash = href.indexOf("#");
+      const query = href.indexOf("?");
       if (
-        url.href.length > rule.maxLength ||
-        !rule.protocols.has(url.protocol) ||
-        !(rule.origins.has(url.origin) || rule.scopes.get(url.origin)?.some(path =>
-          url.pathname === path || url.pathname.startsWith(path.endsWith("/") ? path : path + "/")
-        )) ||
+        (!rule.fragment && hash !== -1) ||
+        (!rule.query && query !== -1 && (hash === -1 || query < hash)) ||
         (!rule.credentials && (url.username || url.password)) ||
-        (!rule.fragment && url.href.includes("#")) ||
-        (!rule.query && url.href.split("#", 1)[0]!.includes("?"))
+        (grant !== true && !matchesScope(url.pathname, grant))
       )
         return deny();
-      return Object.freeze({ allowed: true, url: url.href });
+      return Object.freeze({ allowed: true, url: href });
     },
   });
 }
