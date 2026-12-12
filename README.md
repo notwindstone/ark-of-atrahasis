@@ -22,6 +22,10 @@ domain.dispose();         // Removes mounted nodes, listeners and stylesheets.
 
 Mount a connected element or shadow root. Mount handles have tree operations and semantic factories. Factories return detached nodes. Use `detach()` to keep a node for reuse and `dispose()` to revoke it and its owned descendants. A released root can be mounted again. For a single mount, `createSafeDocument(root, options)` creates a private domain and disposes it with the handle.
 
+Element, text node, inline style and event methods require a receiver, just like native DOM methods. Wrappers with the same capabilities in one domain share a frozen prototype. Call `input.setValue(value)` directly or pass `value => input.setValue(value)` as a callback. Calling a method without a receiver, on a different kind of wrapper or across domains throws `TypeError`. Spreading a wrapper copies its own data and omits these methods.
+
+Domain, mount (`SafeDocument` and `SafeDocumentView`) and stylesheet methods remain own enumerable properties that work when detached. A mount can still be copied with `{ ...gui }`.
+
 IDs, names, label references and CSS selectors use native document semantics. Aliases in the same document share that namespace. Moving an owned node beneath an unowned element makes it ineligible for guest operations and event projection. Hosts should keep mount roots under their control.
 
 ## Host policy
@@ -49,6 +53,9 @@ Programmatic `focus()` requires `allowFocus: true`. Guests can always call `blur
 - Import `createSafeDocument`, `createSafeDomain`, the two policy compilers and `isSafeDOMError` from `ark-of-atrahasis`. Pass a root object instead of a string ID. Errors are frozen records with a code, message and operation.
 - Worker bridges and compilers import the DOM-free catalogs, primitive validators, `validateFactory` and `validStyle` from `ark-of-atrahasis/validators`. Import `createURLPolicy` and `createStylePolicy` from `ark-of-atrahasis/policies` to preflight policies in a worker. Kaede can use a factory mount and one mount per alias in the same domain. Only trusted host code should import `getRealNode(domain, wrapper)` from `ark-of-atrahasis/host`.
 - Decagrammaton should emit `createParagraph()` for paragraphs and `createTextNode()` for raw text. Convert static HTML attributes in `Decagrammaton::genAttr()`, including boolean presence and numeric literals. Pass primitive values of the declared type through the worker bridge. Read back browser-normalized control values with `getValue()`.
+- Remove calls to `createTrack()`, references to `SafeTrackElement`, and `track.src` policy grants. Ark no longer creates external subtitle tracks.
+- Replace `hasCssUrl` with `scanCSSNetworkRisk`. Replace `isUrlSafe` with `createURLPolicy(policy).decide(sink, value).allowed` using the host's grants. The public compiler takes only the policy.
+- Use `SafeDocumentView` for code that needs a mount's factories and tree operations without `dispose()` in its type. This type alone does not remove the method at runtime.
 - Replace direct style assignments with `style.set(property, value)`. Register events with the named methods or `addEventListener(type, handler, options)`. Targets are readonly snapshots. The three native event actions remain available only during synchronous dispatch. Worker bridges can request cancellation or propagation control through boolean declarative options on registration.
 
 Run `bun install` and `bun run check` to typecheck, build the package and run the contract tests.

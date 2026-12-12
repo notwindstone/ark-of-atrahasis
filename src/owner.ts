@@ -1,27 +1,24 @@
 import { error } from "./errors.ts";
-import { capturePlatform, descendants, controlInterfaces, type TargetKind } from "./platform.ts";
-import { createStylePolicy, createURLPolicy } from "./policies.ts";
+import { capturePlatform, descendants, type TargetKind } from "./platform.ts";
+import { compileURLPolicy } from "./url-policy.ts";
+import { compileStylePolicy } from "./style-policy.ts";
 import { checkKeys, readOwnDataProperty } from "./policy-record.ts";
-import type { Hardener, SafeDomainOptions, SafeDomain, SafeEventTargetSnapshot } from "./types.ts";
+import type { Hardener, SafeDomainOptions, SafeEventTargetSnapshot } from "./types.ts";
 
 const claimedRoots = new WeakSet<Node>();
 const ownedNodes = new WeakSet<Node>();
 export interface NodeEntry {
   real: Node | null;
   wrapper: object | null;
+  readonly prototype: object;
   state: "pending" | "active" | "disposed";
   targetKind: TargetKind | null;
   listeners: Set<() => void> | null;
 }
-function deepFreeze<T>(value: T): T {
-  const seen = new WeakSet<object>();
-  function visit(obj: unknown) {
-    if (!obj || (typeof obj !== "object" && typeof obj !== "function") || seen.has(obj)) return;
-    seen.add(obj);
-    Object.freeze(obj);
-    for (const d of Object.values(Object.getOwnPropertyDescriptors(obj))) visit(d.value);
-  }
-  visit(value);
+export function deepFreeze<T>(value: T): T {
+  if (!value || (typeof value !== "object" && typeof value !== "function") || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const key of Reflect.ownKeys(value)) deepFreeze(Object.getOwnPropertyDescriptor(value, key)!.value);
   return value;
 }
 
@@ -65,13 +62,14 @@ function liveEntries() {
 
 export class Owner {
   readonly platform;
-  urls: ReturnType<typeof createURLPolicy> | null;
+  urls: ReturnType<typeof compileURLPolicy> | null;
   readonly styles;
   readonly allowFocus;
   readonly allowStylesheet;
   readonly allowFormControls;
   private harden: Hardener | null;
   readonly byReal = new WeakMap<Node, NodeEntry>();
+  readonly nodePrototypes = new Map<string, object>();
   readonly byWrapper = new WeakMap<object, NodeEntry>();
   private readonly mounts = new Map<
     Node,
@@ -127,8 +125,8 @@ export class Owner {
     this.allowFocus = flag("allowFocus", false);
     this.allowFormControls = flag("allowFormControls", true);
     this.allowStylesheet = flag("allowStylesheet", false);
-    this.urls = createURLPolicy(option("urlPolicy") as SafeDomainOptions["urlPolicy"], this.platform.URL!);
-    this.styles = createStylePolicy(option("stylePolicy") as SafeDomainOptions["stylePolicy"]);
+    this.urls = compileURLPolicy(option("urlPolicy") as SafeDomainOptions["urlPolicy"], this.platform.URL!);
+    this.styles = compileStylePolicy(option("stylePolicy") as SafeDomainOptions["stylePolicy"]);
   }
   complete<T>(value: T): T {
     const harden = this.harden;
@@ -141,7 +139,7 @@ export class Owner {
   }
   setURLPolicy(policy?: SafeDomainOptions["urlPolicy"]) {
     this.assertActive();
-    const urls = createURLPolicy(policy, this.platform.URL!);
+    const urls = compileURLPolicy(policy, this.platform.URL!);
     // Reading a policy proxy can reenter the domain.
     this.assertActive();
     this.urls = urls;
@@ -152,13 +150,15 @@ export class Owner {
     return element;
   }
   scratch(): CSSStyleDeclaration {
-    return (this.scratchStyle ??= this.platform.call("HTMLElement", "style", this.createInternalElement("div")));
+    return (this.scratchStyle ??= this.platform.style(this.createInternalElement("div")));
   }
   // Native teardown and synchronous event actions may finish after a reentrant dispose().
-  withPlatform<T>(operation: () => T): T {
+  withPlatform(operation: () => void): void;
+  withPlatform<T>(operation: (arg: T) => void, arg: T): void;
+  withPlatform<T>(operation: (arg: T) => void, arg?: T) {
     this.platformUsers++;
     try {
-      return operation();
+      operation(arg!);
     } finally {
       if (--this.platformUsers === 0 && this.urls === null) this.clearPlatform();
     }
@@ -168,7 +168,7 @@ export class Owner {
   }
   isLiveRoot(root: Node) {
     const p = this.platform;
-    return p.node("ownerDocument", root) === this.document && p.node("isConnected", root);
+    return p.ownerDocument(root) === this.document && p.isConnected(root);
   }
   claim(root: Element | ShadowRoot) {
     this.assertActive();
@@ -211,6 +211,7 @@ export class Owner {
     const entry: NodeEntry = {
       real,
       wrapper,
+      prototype: Object.getPrototypeOf(wrapper),
       targetKind,
       state: "pending",
       listeners: null,
@@ -220,6 +221,13 @@ export class Owner {
     this.byReal.set(real, entry);
     this.byWrapper.set(wrapper, entry);
     return entry;
+  }
+  receiver(prototype: object) {
+    return (wrapper: object) => {
+      const entry = this.byWrapper.get(wrapper);
+      if (!entry || entry.prototype !== prototype) throw new TypeError("Invalid node receiver");
+      return entry;
+    };
   }
   authorized(entry: NodeEntry) {
     this.assertActive();
@@ -231,11 +239,11 @@ export class Owner {
     return this.active && entry.state === "active" && this.validPlacement(entry);
   }
   private validPlacement(entry: NodeEntry): boolean {
-    if (this.platform.node("ownerDocument", entry.real!) === this.document) {
-      let parent = this.platform.node("parentNode", entry.real!);
+    if (this.platform.ownerDocument(entry.real!) === this.document) {
+      let parent = this.platform.parentNode(entry.real!);
       while (parent && !this.mounts.has(parent)) {
         if (this.byReal.get(parent)?.state !== "active") break;
-        parent = this.platform.node("parentNode", parent);
+        parent = this.platform.parentNode(parent);
       }
       if (!parent || (this.mounts.get(parent)?.active && this.isLiveRoot(parent))) return true;
     }
@@ -265,23 +273,23 @@ export class Owner {
   private eventValue(kind: TargetKind, node: Node) {
     const p = this.platform;
     if (kind !== "select") {
-      if (this.canReadValue(kind, node)) return p.read(controlInterfaces[kind], "value", node);
+      if (this.canReadValue(kind, node)) return p.readValue(kind, node);
       return;
     }
-    const index = p.read("HTMLSelectElement", "selectedIndex", node);
-    const multiple = p.read("HTMLSelectElement", "multiple", node);
+    const index = p.selectedIndex(node);
+    const multiple = p.multiple(node);
     if (typeof index !== "number" || (index < 0 && !multiple)) return "";
-    const options = p.read("HTMLSelectElement", "options", node);
+    const options = p.options(node);
     if (!options) return "";
     let selected: HTMLOptionElement | null =
-      index >= 0 ? p.call("HTMLOptionsCollection", "item", options, index) : null;
+      index >= 0 ? p.optionAt(options, index) : null;
     // Happy DOM can retain a stale index. See "multiple select change snapshots" in event.test.ts.
-    if (multiple && (!selected || !p.read("HTMLOptionElement", "selected", selected))) {
+    if (multiple && (!selected || !p.readSelected(selected))) {
       selected = null;
-      const length = p.call("HTMLOptionsCollection", "length", options);
+      const length = p.optionCount(options);
       for (let i = 0; i < length; i++) {
-        const option = p.call("HTMLOptionsCollection", "item", options, i);
-        if (p.call("HTMLOptionElement", "selected", option)) {
+        const option = p.optionAt(options, i);
+        if (p.selected(option!)) {
           selected = option;
           break;
         }
@@ -290,17 +298,17 @@ export class Owner {
     if (!selected) return "";
     const entry = this.byReal.get(selected);
     if (!entry || !this.isLive(entry)) return;
-    const attr = p.call("Element", "getAttribute", selected, "value");
+    const attr = p.getAttribute(selected, "value");
     if (typeof attr === "string") return attr;
     if (this.hasForeignDescendant(selected)) return;
-    return p.read("HTMLOptionElement", "value", selected);
+    return p.readValue("option", selected);
   }
-  resolveEventTarget(raw: Node | null): SafeEventTargetSnapshot | null {
+  resolveEventTarget(raw: Node | null | undefined): SafeEventTargetSnapshot | null {
     try {
       if (!raw) return null;
       const e = this.byReal.get(raw);
       if (!e || !this.canDispatch(e) || !this.platform.isElement(raw)) return null;
-      const id = this.platform.read("Element", "id", raw);
+      const id = this.platform.readId(raw);
       const snapshot: { id: string; value?: string; checked?: boolean } = {
         id: typeof id === "string" ? id : "",
       };
@@ -308,7 +316,7 @@ export class Owner {
         const value = this.eventValue(e.targetKind, raw);
         if (typeof value === "string") snapshot.value = value;
         if (e.targetKind === "input") {
-          const checked = this.platform.read("HTMLInputElement", "checked", raw);
+          const checked = this.platform.readChecked(raw);
           if (typeof checked === "boolean") snapshot.checked = checked;
         }
       }
@@ -366,8 +374,8 @@ export class Owner {
     this.disposeTree(root, null);
   }
   detach(real: Node) {
-    const parent = this.platform.node("parentNode", real);
-    if (parent) this.platform.node("removeChild", parent, real);
+    const parent = this.platform.parentNode(real);
+    if (parent) this.platform.removeChild(parent, real);
   }
   disposeNode(entry: NodeEntry) {
     if (entry.state === "pending") {
@@ -380,7 +388,7 @@ export class Owner {
       this.assertActive();
       if (!this.placed(entry)) throw error("EXTERNAL_NODE", "dispose");
     }
-    this.withPlatform(() => this.disposeTree(entry.real!, this.platform.node("parentNode", entry.real!)));
+    this.withPlatform(() => this.disposeTree(entry.real!, this.platform.parentNode(entry.real!)));
   }
   private disposeTree(root: Node, parent: Node | null) {
     const entry = this.byReal.get(root)!;
@@ -393,16 +401,16 @@ export class Owner {
       this.revoke(child);
       this.eachOwnedChild(real, (child) => pending.push(child));
     }
-    if (parent) this.platform.node("removeChild", parent, root);
+    if (parent) this.platform.removeChild(parent, root);
     this.unfinished.delete(entry);
     this.entries.delete(entry);
     entry.real = null;
     entry.wrapper = null;
   }
   private eachOwnedChild(parent: Node, action: (child: Node) => void) {
-    let child = this.platform.node("firstChild", parent);
+    let child = this.platform.firstChild(parent);
     while (child) {
-      const next = this.platform.node("nextSibling", child);
+      const next = this.platform.nextSibling(child);
       if (this.byReal.has(child)) action(child);
       child = next;
     }
@@ -418,7 +426,7 @@ export class Owner {
       const isLocal = () => {
         // Happy DOM records a detached adoption in an own data property.
         const doc = Object.getOwnPropertyDescriptor(root, "ownerDocument");
-        return p.node("ownerDocument", root) === this.document &&
+        return p.ownerDocument(root) === this.document &&
           (!doc || !("value" in doc) || doc.value === this.document);
       };
       for (;;) {
@@ -430,7 +438,7 @@ export class Owner {
         if (!owned.length) break;
         for (const child of owned) {
           if (!isLocal()) break;
-          if (p.node("parentNode", child) === root) this.disposeTree(child, root);
+          if (p.parentNode(child) === root) this.disposeTree(child, root);
         }
       }
       if (!mount.sheets.size && this.mounts.get(root) === mount) {
@@ -454,6 +462,7 @@ export class Owner {
       this.revoke(entry);
     });
     this.entries.clear();
+    this.nodePrototypes.clear();
     this.harden = null;
     this.scratchStyle = null;
     this.urls = null;
@@ -464,5 +473,3 @@ export class Owner {
     this.platform.clear();
   }
 }
-
-export const owners = new WeakMap<SafeDomain, Owner>();
